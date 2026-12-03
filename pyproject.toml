@@ -42,7 +42,7 @@ otel = ["opentelemetry-api>=1.20"]
 gdpr = ["cryptography>=42"]
 celery = ["celery>=5"]
 django = ["django>=4.2"]
-dev = ["pytest>=7", "pytest-cov>=4", "mypy>=1.8", "ruff>=0.5,<0.16"]
+dev = ["pytest>=7", "pytest-cov>=4", "mypy>=1.8", "ruff>=0.5,<0.18"]
 
 [project.urls]
 Homepage = "https://babelqueue.com"
@@ -56,6 +56,13 @@ packages = ["src/babelqueue"]
 [tool.ruff]
 target-version = "py39"
 line-length = 100
+
+[tool.ruff.lint]
+# Pinned explicitly: this is ruff 0.15's effective default rule set. Newer ruff
+# releases (0.17+) widened the implicit default, which broke `ruff check` with
+# hundreds of style findings; spelling the set out keeps lint stable across the
+# supported ruff range. Do not widen without a deliberate cleanup pass.
+select = ["E4", "E7", "E9", "F"]
 
 [tool.mypy]
 # Lowest target mypy accepts; the package itself still supports Python 3.9 at
