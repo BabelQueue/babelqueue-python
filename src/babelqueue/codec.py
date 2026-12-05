@@ -309,7 +309,9 @@ class EnvelopeCodec:
         return {} if parsed is None else _fold_identity(parsed)
 
     @staticmethod
-    def poison_cause(raw: str, *, require_identity: bool = True) -> Optional[str]:
+    def poison_cause(
+        raw: str, *, require_identity: bool = True, require_schema_version: bool = False
+    ) -> Optional[str]:
         """Why ``raw`` is a **poison** body, or ``None`` when it decodes into an envelope with an
         identity (ADR-0036 decision 4, conformance ``identity_verdict``).
 
@@ -325,7 +327,14 @@ class EnvelopeCodec:
 
         ``require_identity=False`` keeps only the structural checks, for a delivery that a
         transport routes on an out-of-band identity property (the Pulsar ``bq-job``), which is
-        outside the identity rule. Pure: no warning is logged and nothing is mutated."""
+        outside the identity rule.
+
+        ``require_schema_version=True`` adds the version half of error-handling.md section 7 and
+        message-envelope.md section 8 rule 2: a body with no ``meta``, or whose ``meta.schema_version``
+        is missing, ``null`` or not the supported version, is poison too (a retry cannot change the
+        verdict, and no handler may see a body whose layout this SDK does not know). The runtime
+        applies it to every delivery; the default (off) keeps the pure *decoder* verdict of
+        conformance ``identity_verdict``. Pure: no warning is logged and nothing is mutated."""
         if has_invalid_utf8(raw):
             # error-handling.md section 7: a body that is not valid UTF-8 is poison even when its
             # invalid bytes sit inside a JSON string, where ``json.loads`` would accept the lone
@@ -342,7 +351,21 @@ class EnvelopeCodec:
             return "the JSON root is not an object"
         if require_identity and not (_is_valid_urn(parsed.get("job")) or _is_valid_urn(parsed.get("urn"))):
             return "the body carries no valid 'job' or 'urn' identity (ADR-0032 section 6)"
+        if require_schema_version:
+            return EnvelopeCodec.unsupported_schema_cause(parsed)
         return None
+
+    @staticmethod
+    def unsupported_schema_cause(envelope: Mapping[str, Any]) -> Optional[str]:
+        """Why ``envelope`` carries an unsupported ``meta.schema_version``, or ``None`` when it is
+        the supported one. An absent ``meta``, an absent member and an explicit ``null`` read as
+        "no version" and are as unsupported as a different number (``1.0``, ``True`` and ``"1"``
+        are not the integer ``1`` either). Pure."""
+        meta = envelope.get("meta")
+        version = meta.get("schema_version") if isinstance(meta, dict) else None
+        if type(version) is int and version == SCHEMA_VERSION:
+            return None
+        return "unsupported meta.schema_version %r (supported: %d)" % (version, SCHEMA_VERSION)
 
     @staticmethod
     def urn(envelope: Mapping[str, Any]) -> str:

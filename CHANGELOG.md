@@ -9,6 +9,32 @@ The envelope wire format is versioned separately by `meta.schema_version`
 
 ## [Unreleased]
 
+## [1.27.0] - 2026-12-05
+
+Aligns the consumer with error-handling.md section 7 / message-envelope.md section 8 rule 2 (the Rust and Go
+runtimes apply the same gate) and vendors conformance **1.12.0** (four new `redis_layout.reserve` cases). The envelope
+stays at `schema_version: 1` and nothing on the wire changes. A MINOR because it adds public API and changes what
+reaches a handler.
+
+### Fixed
+- **A body with no `meta`, or whose `meta.schema_version` is missing, `null` or not `1`, is now poison on every
+  transport.** It used to be handed to the handler (`schema_version: 2` ran it). It never reaches a handler and a
+  retry cannot change the verdict; it then takes the transport's usual poison settle rule: the ADR-0035 record
+  (`reason: "poison"`) in the DLQ, `on_unknown_urn=DELETE` drops it, with the DLQ off it takes the bounded FAIL path
+  (SQS and Azure Service Bus settle it natively, ADR-0037 decision 2). **Redis (both layouts)** classifies it in the
+  transport and dead-letters the raw body on the first delivery in every configuration; the reserve Lua scripts are
+  unchanged. **Kafka**, which only gates the `bq-schema-version` header, now also applies the body's own version
+  through the section 6.5 poison path. Conformance `identity_verdict` pins the decoder verdict only; its runner now
+  expects the poison fate for an identity-only body that carries no supported version.
+
+### Added
+- `EnvelopeCodec.poison_cause(..., require_schema_version=...)` and `EnvelopeCodec.unsupported_schema_cause(envelope)`:
+  the version half of the poison verdict. Off by default, so existing callers keep the pure decoder verdict.
+
+### Changed
+- Vendored conformance bumped to **1.12.0** (`tests/conformance/`, CI and release pins). `fetch.sh` is unchanged
+  (`BQ_FETCH_SH_SHA256` stays).
+
 ## [1.26.0] - 2026-11-11
 
 Brings the opt-in payload validator (ADR-0024) to the K-17 Draft-07 subset behaviour pinned by conformance

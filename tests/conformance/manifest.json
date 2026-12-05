@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "conformance_version": "1.11.0",
+  "conformance_version": "1.12.0",
   "sections": {
     "cases": {
       "scope": "core"
@@ -3253,7 +3253,7 @@
       ]
     },
     "reserve": {
-      "description": "Reserve (\u00a71.1 reserve Lua): the raw member reaches the handler byte for byte, the `:reserved` member carries `attempts + 1`, deadline = `floor(now) + retry_after`, one `:notify` token is consumed.",
+      "description": "Reserve (\u00a71.1 reserve Lua): the raw member reaches the handler byte for byte, the `:reserved` member carries `attempts + 1`, deadline = `floor(now) + retry_after`, one `:notify` token is consumed. Since 1.12.0 the block also pins the version gate at reservation (error-handling.md \u00a77, message-envelope.md \u00a78 rule 2): a body whose `meta.schema_version` is not `1` - an explicit other value, a `meta` without it, a `null` one, or no `meta` at all - is reported as `poison` (the `schema-version-*` and `meta-missing-is-poison` cases), so the consumer dead-letters it raw in every configuration (`on_unknown_urn: delete` and dead-lettering off have no effect, error-handling.md \u00a77, Redis); the reserve Lua still decodes and re-encodes it, so `:reserved` holds the member with `attempts + 1` and the handler receives the raw body.",
       "cases": [
         {
           "name": "attempts-0-to-1-raw-to-handler",
@@ -3439,6 +3439,182 @@
                 "outcome": "empty",
                 "ready": [],
                 "reserved": [],
+                "notify": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "schema-version-2-is-poison",
+          "source": "error-handling.md \u00a77 (a body whose `meta.schema_version` is unsupported - here an explicit unsupported `meta.schema_version` (2) - is poison; Redis dead-letters poison in every configuration), message-envelope.md \u00a78 rule 2",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":2,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "expect": {
+                "outcome": "poison",
+                "handler_body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":2,\"created_at\":1749132727000},\"attempts\":0}",
+                "reported_attempts": 1,
+                "reserved": [
+                  {
+                    "member_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 2,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1090
+                  }
+                ],
+                "ready": [],
+                "notify": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "schema-version-missing-is-poison",
+          "source": "error-handling.md \u00a77 (a body whose `meta.schema_version` is unsupported - here a `meta` without `schema_version` - is poison; Redis dead-letters poison in every configuration), message-envelope.md \u00a78 rule 2",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "expect": {
+                "outcome": "poison",
+                "handler_body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"created_at\":1749132727000},\"attempts\":0}",
+                "reported_attempts": 1,
+                "reserved": [
+                  {
+                    "member_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1090
+                  }
+                ],
+                "ready": [],
+                "notify": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "schema-version-null-is-poison",
+          "source": "error-handling.md \u00a77 (a body whose `meta.schema_version` is unsupported - here a `meta.schema_version` of `null` - is poison; Redis dead-letters poison in every configuration), message-envelope.md \u00a78 rule 2",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":null,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "expect": {
+                "outcome": "poison",
+                "handler_body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":null,\"created_at\":1749132727000},\"attempts\":0}",
+                "reported_attempts": 1,
+                "reserved": [
+                  {
+                    "member_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": null,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1090
+                  }
+                ],
+                "ready": [],
+                "notify": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "meta-missing-is-poison",
+          "source": "error-handling.md \u00a77 (a body whose `meta.schema_version` is unsupported - here a body with no `meta` at all - is poison; Redis dead-letters poison in every configuration), message-envelope.md \u00a78 rule 2",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"attempts\":0}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "expect": {
+                "outcome": "poison",
+                "handler_body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"attempts\":0}",
+                "reported_attempts": 1,
+                "reserved": [
+                  {
+                    "member_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1090
+                  }
+                ],
+                "ready": [],
                 "notify": 0
               }
             }
@@ -4280,12 +4456,12 @@
           "retry_after": 90,
           "state": {
             "processing": [
-              "{\"job\": \"urn:bq:orders:created\",  \"attempts\": 2, \"data\": {\"id\": 1}}"
+              "{\"job\": \"urn:bq:orders:created\",  \"trace_id\": \"sweep-trace-1\", \"attempts\": 2, \"data\": {\"id\": 1}, \"meta\": {\"id\": \"0b1c2d3e-4f50-4162-8374-95a6b7c8d9e0\", \"queue\": \"orders\", \"lang\": \"php\", \"schema_version\": 1, \"created_at\": 1749132727000}}"
             ],
             "deadlines": [
               {
                 "token": "0123456789abcdef0123456789abcdef",
-                "raw": "{\"job\": \"urn:bq:orders:created\",  \"attempts\": 2, \"data\": {\"id\": 1}}",
+                "raw": "{\"job\": \"urn:bq:orders:created\",  \"trace_id\": \"sweep-trace-1\", \"attempts\": 2, \"data\": {\"id\": 1}, \"meta\": {\"id\": \"0b1c2d3e-4f50-4162-8374-95a6b7c8d9e0\", \"queue\": \"orders\", \"lang\": \"php\", \"schema_version\": 1, \"created_at\": 1749132727000}}",
                 "score": 900
               }
             ]
@@ -4297,15 +4473,15 @@
               "as": "r",
               "expect": {
                 "outcome": "delivered",
-                "handler_body": "{\"job\": \"urn:bq:orders:created\",  \"attempts\": 2, \"data\": {\"id\": 1}}",
+                "handler_body": "{\"job\": \"urn:bq:orders:created\",  \"trace_id\": \"sweep-trace-1\", \"attempts\": 2, \"data\": {\"id\": 1}, \"meta\": {\"id\": \"0b1c2d3e-4f50-4162-8374-95a6b7c8d9e0\", \"queue\": \"orders\", \"lang\": \"php\", \"schema_version\": 1, \"created_at\": 1749132727000}}",
                 "ready": [],
                 "processing": [
-                  "{\"job\": \"urn:bq:orders:created\",  \"attempts\": 2, \"data\": {\"id\": 1}}"
+                  "{\"job\": \"urn:bq:orders:created\",  \"trace_id\": \"sweep-trace-1\", \"attempts\": 2, \"data\": {\"id\": 1}, \"meta\": {\"id\": \"0b1c2d3e-4f50-4162-8374-95a6b7c8d9e0\", \"queue\": \"orders\", \"lang\": \"php\", \"schema_version\": 1, \"created_at\": 1749132727000}}"
                 ],
                 "deadlines": [
                   {
                     "token": "<any>",
-                    "raw": "{\"job\": \"urn:bq:orders:created\",  \"attempts\": 2, \"data\": {\"id\": 1}}",
+                    "raw": "{\"job\": \"urn:bq:orders:created\",  \"trace_id\": \"sweep-trace-1\", \"attempts\": 2, \"data\": {\"id\": 1}, \"meta\": {\"id\": \"0b1c2d3e-4f50-4162-8374-95a6b7c8d9e0\", \"queue\": \"orders\", \"lang\": \"php\", \"schema_version\": 1, \"created_at\": 1749132727000}}",
                     "score": 1090
                   }
                 ]

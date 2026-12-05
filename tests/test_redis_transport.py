@@ -88,6 +88,29 @@ def assert_poison_record(case: unittest.TestCase, record: str, body: str, queue:
         case.assertNotIn("raw_encoding", parsed)
 
 
+def unsupported_version_bodies(queue: str):
+    """Bodies error-handling.md section 7 makes poison on Redis: an explicit unsupported
+    ``meta.schema_version``, a ``meta`` without one, an explicit ``null`` and no ``meta`` at all
+    (conformance ``redis_layout.reserve``, v1.12.0)."""
+    def with_meta(**meta):
+        env = json.loads(make_body(queue))
+        env["meta"] = dict(env["meta"], **meta)
+        return json.dumps(env, separators=(",", ":"))
+
+    base = json.loads(make_body(queue))
+    versionless = dict(base["meta"])
+    del versionless["schema_version"]
+    no_meta = {k: v for k, v in base.items() if k != "meta"}
+    return {
+        "schema-version-2": with_meta(schema_version=2),
+        "schema-version-0": with_meta(schema_version=0),
+        "schema-version-string": with_meta(schema_version="1"),
+        "schema-version-missing": json.dumps(dict(base, meta=versionless), separators=(",", ":")),
+        "schema-version-null": with_meta(schema_version=None),
+        "meta-missing": json.dumps(no_meta, separators=(",", ":")),
+    }
+
+
 class Clock:
     """A settable clock (epoch seconds)."""
 
@@ -468,7 +491,7 @@ class LegacyPoisonWithoutRedisTest(unittest.TestCase):
                 self.assertEqual(message.route_urn, NON_NUMERIC_ATTEMPTS_ROUTE)
 
     def test_a_urn_alias_is_an_identity_not_poison(self):
-        client = self.Client('{"urn":"urn:a","attempts":0}')
+        client = self.Client('{"urn":"urn:a","meta":{"schema_version":1},"attempts":0}')
         message = RedisTransport("redis://", client=client).pop("orders", timeout=0)
         self.assertEqual(message.route_urn, "")
 
@@ -494,6 +517,36 @@ class LegacyPoisonWithoutRedisTest(unittest.TestCase):
                 assert_poison_record(self, args[5], body, "orders")
                 self.assertEqual(handled, [])
                 self.assertEqual(client.stored, [])  # never retried
+
+    def test_a_body_without_a_supported_schema_version_is_dead_lettered_in_every_configuration(self):
+        # error-handling.md section 7 / message-envelope.md section 8 rule 2: poison on Redis, the
+        # handler never runs and nothing is retried, whatever the DLQ settings say.
+        for name, body in unsupported_version_bodies("orders").items():
+            for kwargs in (
+                {},
+                {"dead_letter": True, "on_unknown_urn": UnknownUrnStrategy.DELETE},
+                {"on_unknown_urn": UnknownUrnStrategy.DELETE},
+                {"on_unknown_urn": UnknownUrnStrategy.RELEASE},
+            ):
+                with self.subTest(body=name, **{k: str(v) for k, v in kwargs.items()}):
+                    handled = []
+                    client = self.Client(body)
+                    app = BabelQueue(
+                        transport=RedisTransport("redis://", client=client, retry_after=90),
+                        queue="orders", max_attempts=3, **kwargs,
+                    )
+                    app.register(URN, lambda data, meta: handled.append(1))
+                    self.assertEqual(app.consume("orders", max_messages=1, timeout=0), 1)
+                    ((_, args),) = client.settles
+                    self.assertEqual(args[2], "orders.dlq")
+                    assert_poison_record(self, args[5], body, "orders")
+                    self.assertEqual(handled, [])
+                    self.assertEqual(client.stored, [])
+
+    def test_a_supported_schema_version_is_not_flagged(self):
+        client = self.Client(make_body("orders"))
+        message = RedisTransport("redis://", client=client).pop("orders", timeout=0)
+        self.assertEqual(message.route_urn, "")
 
     def test_a_valid_envelope_is_not_flagged(self):
         client = self.Client(make_body("orders"))
@@ -814,6 +867,27 @@ class LaravelLayoutTest(_BrokerTest):
         for key in (self.ready, self.reserved, self.delayed):
             self.assertEqual(self.client.exists(key), 0, key)
 
+    def test_a_body_without_a_supported_schema_version_is_dead_lettered_and_never_handled(self):
+        # error-handling.md section 7: poison on Redis in every configuration; the reserve script
+        # still re-encodes the member, the runtime removes it and writes the ADR-0035 record.
+        for name, body in unsupported_version_bodies(self.queue).items():
+            for kwargs in ({}, {"dead_letter": True, "on_unknown_urn": UnknownUrnStrategy.DELETE}):
+                with self.subTest(body=name, **{k: str(v) for k, v in kwargs.items()}):
+                    handled = []
+                    app = self.app(**kwargs)
+                    app.register(URN, lambda data, meta: handled.append(1))
+                    self.tr.publish(self.queue, body)
+                    msg = self.tr.pop(self.queue, timeout=0)
+                    self.assertEqual(msg.body, body)
+                    self.assertEqual(msg.route_urn, NON_NUMERIC_ATTEMPTS_ROUTE)
+                    app.dispatch(msg)
+                    self.assertEqual(handled, [])
+                    (record,) = self.client.lrange(f"{self.ready}.dlq", 0, -1)
+                    assert_poison_record(self, record, body, self.queue)
+                    self.client.delete(f"{self.ready}.dlq", f"{self.ready}.dlq:notify")
+                    for key in (self.ready, self.reserved, self.delayed):
+                        self.assertEqual(self.client.exists(key), 0, key)
+
     def test_poison_is_dead_lettered_even_with_the_delete_unknown_urn_strategy(self):
         poison = ["not-json", '{"job":"%s","attempts":"3"}' % URN]
         for raw in poison:
@@ -967,6 +1041,27 @@ class LegacyLayoutTest(_BrokerTest):
         body = make_body(self.queue)
         self.tr.publish(self.queue, body)
         self.assertEqual(self.client.lrange(self.queue, 0, -1), [body])
+
+    def test_a_body_without_a_supported_schema_version_is_dead_lettered_and_never_handled(self):
+        # error-handling.md section 7: poison on Redis in every configuration; the reserve script
+        # still re-encodes the member, the runtime removes it and writes the ADR-0035 record.
+        for name, body in unsupported_version_bodies(self.queue).items():
+            for kwargs in ({}, {"dead_letter": True, "on_unknown_urn": UnknownUrnStrategy.DELETE}):
+                with self.subTest(body=name, **{k: str(v) for k, v in kwargs.items()}):
+                    handled = []
+                    app = self.app(**kwargs)
+                    app.register(URN, lambda data, meta: handled.append(1))
+                    self.tr.publish(self.queue, body)
+                    msg = self.tr.pop(self.queue, timeout=0)
+                    self.assertEqual(msg.body, body)
+                    self.assertEqual(msg.route_urn, NON_NUMERIC_ATTEMPTS_ROUTE)
+                    app.dispatch(msg)
+                    self.assertEqual(handled, [])
+                    (record,) = self.client.lrange(f"{self.queue}.dlq", 0, -1)
+                    assert_poison_record(self, record, body, self.queue)
+                    self.client.delete(f"{self.queue}.dlq", f"{self.queue}.dlq:notify")
+                    for key in (self.queue, self.processing, self.deadlines):
+                        self.assertEqual(self.client.exists(key), 0, key)
 
     def test_publish_delayed_is_a_laravel_layout_feature(self):
         with self.assertRaises(BabelQueueError):

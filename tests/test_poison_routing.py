@@ -55,6 +55,24 @@ POISON_BODIES = [
 ]
 
 
+def versioned_variants() -> dict:
+    """Decoder-valid bodies whose ``meta.schema_version`` the runtime gate rejects."""
+    base = json.loads(valid_body())
+
+    def with_version(**meta: Any) -> str:
+        return json.dumps(dict(base, meta=dict(base["meta"], **meta)))
+
+    versionless = {k: v for k, v in base["meta"].items() if k != "schema_version"}
+    return {
+        "schema-version-2": with_version(schema_version=2),
+        "schema-version-0": with_version(schema_version=0),
+        "schema-version-null": with_version(schema_version=None),
+        "schema-version-missing": json.dumps(dict(base, meta=versionless)),
+        "meta-null": json.dumps(dict(base, meta=None)),
+        "meta-missing": json.dumps({k: v for k, v in base.items() if k != "meta"}),
+    }
+
+
 def valid_body(attempts: int = 0, urn: str = URN) -> str:
     env = EnvelopeCodec.make(urn, {"order_id": 1}, queue="orders")
     env["attempts"] = attempts
@@ -147,7 +165,12 @@ class MemoryPoisonTest(unittest.TestCase):
         self.assertEqual(0, app.transport.size("orders.dlq"))
 
     def test_a_urn_alias_and_a_blank_job_with_a_urn_are_identities(self) -> None:
-        for body in ('{"urn":"%s"}' % URN, '{"job":" ","urn":"%s"}' % URN, '{"job":5,"urn":"%s"}' % URN):
+        meta = '"meta":{"schema_version":1}'
+        for body in (
+            '{"urn":"%s",%s}' % (URN, meta),
+            '{"job":" ","urn":"%s",%s}' % (URN, meta),
+            '{"job":5,"urn":"%s",%s}' % (URN, meta),
+        ):
             with self.subTest(body=body):
                 app, calls = self.app(dead_letter=True)
                 self.assertEqual(1, self.feed(app, body))
@@ -158,12 +181,20 @@ class MemoryPoisonTest(unittest.TestCase):
         # ADR-0036 decision 4, scope: a delivery routed on a transport property (Pulsar bq-job) is
         # outside the identity rule; an undecodable body is still poison.
         app, calls = self.app(dead_letter=True)
-        app.dispatch(ReceivedMessage(body='{"attempts":0}', queue="orders", route_urn=URN))
+        app.dispatch(ReceivedMessage(body='{"meta":{"schema_version":1},"attempts":0}', queue="orders", route_urn=URN))
         self.assertEqual(1, len(calls))  # routed by the property, not poison
         app.dispatch(ReceivedMessage(body="not json", queue="orders", route_urn=URN))
         self.assertEqual(1, len(calls))
         (record,) = self.dlq(app)
         assert_poison_record(self, record, "not json")
+
+    def test_an_out_of_band_route_does_not_exempt_a_delivery_from_the_schema_version_gate(self) -> None:
+        app, calls = self.app(dead_letter=True)
+        body = '{"attempts":0}'  # a routed body without meta.schema_version is still poison
+        app.dispatch(ReceivedMessage(body=body, queue="orders", route_urn=URN))
+        self.assertEqual([], calls)
+        (record,) = self.dlq(app)
+        assert_poison_record(self, record, body)
 
     def test_a_failed_dead_letter_write_leaves_the_poison_message_unacknowledged(self) -> None:
         class FailingDlq(InMemoryTransport):
@@ -195,6 +226,55 @@ class MemoryPoisonTest(unittest.TestCase):
         self.assertIsNotNone(EnvelopeCodec.poison_cause('{"foo":1}'))
         self.assertIsNone(EnvelopeCodec.poison_cause('{"foo":1}', require_identity=False))
         self.assertIsNotNone(EnvelopeCodec.poison_cause("not json", require_identity=False))
+
+
+    def test_an_unsupported_schema_version_is_poison_never_handled(self) -> None:
+        # error-handling.md section 7 / message-envelope.md section 8 rule 2 (the Rust and Go
+        # runtimes apply the same gate): a body with no ``meta`` or whose ``meta.schema_version`` is
+        # missing, ``null`` or not 1 is poison on every transport that does not classify poison itself;
+        # it is dead-lettered raw-wrapped at once and no handler runs.
+        for name, body in versioned_variants().items():
+            with self.subTest(variant=name):
+                app, calls = self.app(dead_letter=True)
+                self.assertEqual(1, self.feed(app, body))
+                self.assertEqual([], calls)
+                (record,) = self.dlq(app)
+                assert_poison_record(self, record, body)
+
+    def test_an_unsupported_schema_version_follows_the_poison_settle_rules(self) -> None:
+        body = versioned_variants()["schema-version-2"]
+        # DELETE drops it with a log and writes nothing.
+        app, calls = self.app(on_unknown_urn=UnknownUrnStrategy.DELETE)
+        with self.assertLogs("babelqueue.app", level="WARNING"):
+            self.assertEqual(1, self.feed(app, body))
+        self.assertEqual([], calls)
+        self.assertEqual(0, app.transport.size("orders.dlq"))
+        # The DLQ strategy writes the record even with dead-lettering off.
+        app, calls = self.app(on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+        self.assertEqual(1, self.feed(app, body))
+        self.assertEqual([], calls)
+        (record,) = self.dlq(app)
+        assert_poison_record(self, record, body)
+        # DLQ off: the bounded FAIL path (retry up to max_attempts, then drop); never handled.
+        app, calls = self.app()
+        with self.assertLogs("babelqueue.app", level="WARNING"):
+            self.assertEqual(3, self.feed(app, body))
+        self.assertEqual([], calls)
+
+    def test_a_supported_schema_version_reaches_its_handler(self) -> None:
+        app, calls = self.app(dead_letter=True)
+        self.assertEqual(1, self.feed(app, valid_body()))
+        self.assertEqual(1, len(calls))
+        self.assertEqual([], self.dlq(app))
+
+    def test_the_schema_version_cause_is_opt_in_on_the_decoder_verdict(self) -> None:
+        for name, body in versioned_variants().items():
+            with self.subTest(variant=name):
+                self.assertIsNone(EnvelopeCodec.poison_cause(body))  # the decoder verdict is unchanged
+                self.assertIsNotNone(EnvelopeCodec.poison_cause(body, require_schema_version=True))
+                self.assertIsNotNone(EnvelopeCodec.unsupported_schema_cause(json.loads(body)))
+        self.assertIsNone(EnvelopeCodec.poison_cause(valid_body(), require_schema_version=True))
+        self.assertIsNone(EnvelopeCodec.unsupported_schema_cause(json.loads(valid_body())))
 
 
 class SqsPoisonTest(unittest.TestCase):
