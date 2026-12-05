@@ -26,8 +26,9 @@ of aborting the script. The handler always receives the **raw** job (Laravel's `
 therefore the count *before* this delivery); the ack handle is the reserved member
 (``attempts + 1``), so either side can ``ZREM`` the other's reservation. A poison job is delivered
 under :data:`~babelqueue.transport.NON_NUMERIC_ATTEMPTS_ROUTE`: the runtime dead-letters the raw
-body byte for byte and acks it, leaving nothing in ``:reserved``. The legacy layout does the same
-for a body that is not a JSON object, and both layouts for a stored value that is not valid UTF-8
+body byte for byte and acks it, leaving nothing in ``:reserved``. A body with no ``meta`` or with a
+``meta.schema_version`` that is missing, ``null`` or not ``1`` is poison too (error-handling.md section 7), on
+both layouts. The legacy layout does the same for a body that is not a JSON object, and both layouts for a stored value that is not valid UTF-8
 (even one the reserve script can decode): never handed to a handler, never retried or re-published, it
 is dead-lettered as the ADR-0035 base64 wrapper by its exact bytes: on its first delivery the raw body goes to ``<queue>.dlq``
 through the gated settle script and leaves ``:processing`` (it is never retried or rebuilt). A failed job is returned by one
@@ -456,7 +457,8 @@ class RedisTransport(Transport):
                 # decodes (section 1.1): never delivered, retried or re-published, only dead-lettered.
                 route = (
                     ""
-                    if not _has_invalid_utf8(text) and EnvelopeCodec.poison_cause(unframed) is None
+                    if not _has_invalid_utf8(text)
+                    and EnvelopeCodec.poison_cause(unframed, require_schema_version=True) is None
                     else NON_NUMERIC_ATTEMPTS_ROUTE
                 )
                 return ReceivedMessage(
@@ -523,7 +525,9 @@ class RedisTransport(Transport):
         # configuration; the reserved member (not the raw job) is what the dead-letter script removes.
         route = (
             NON_NUMERIC_ATTEMPTS_ROUTE
-            if job == reserved or _has_invalid_utf8(job) or EnvelopeCodec.poison_cause(job) is not None
+            if job == reserved
+            or _has_invalid_utf8(job)
+            or EnvelopeCodec.poison_cause(job, require_schema_version=True) is not None
             else ""
         )
         return ReceivedMessage(body=job, queue=queue, handle=reserved, route_urn=route)

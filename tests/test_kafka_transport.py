@@ -23,6 +23,7 @@ from babelqueue.kafka_transport import (
     KafkaTransport,
     PoisonRoute,
 )
+from babelqueue.routing import UnknownUrnStrategy
 from babelqueue.transport import NON_NUMERIC_ATTEMPTS_ROUTE
 from babelqueue.transport import ReceivedMessage, make_transport
 
@@ -1508,6 +1509,56 @@ class KafkaPoisonWrapTest(unittest.TestCase):
         self.assertEqual(seen, [])  # a poison record never reaches a handler
         self.assertEqual(consumer.commits, [0])
         return producer.produced
+
+    def _versioned(self):
+        """Decoder-valid bodies whose ``meta.schema_version`` the runtime gate rejects."""
+        base = json.loads(body())
+        versionless = {k: v for k, v in base["meta"].items() if k != "schema_version"}
+        return {
+            "schema-version-2": json.dumps(dict(base, meta=dict(base["meta"], schema_version=2))),
+            "schema-version-null": json.dumps(dict(base, meta=dict(base["meta"], schema_version=None))),
+            "schema-version-missing": json.dumps(dict(base, meta=versionless)),
+            "meta-missing": json.dumps({k: v for k, v in base.items() if k != "meta"}),
+        }
+
+    def _consume_versioned(self, text, headers=(), **app_kw):
+        consumer = OffsetConsumer([OffsetMessage(text.encode("utf-8"), list(headers), offset=0, key=b"k")])
+        producer = ReportingProducer()
+        app = BabelQueue(transport=transport(producer, consumer), **app_kw)
+        app._rewind_pause = 0.0  # noqa: SLF001
+        seen: list = []
+
+        @app.handler(URN)
+        def _on(data, meta):
+            seen.append(data)
+
+        app.consume(queue="orders", max_messages=1)
+        self.assertEqual(seen, [])  # error-handling.md section 7: never handled
+        self.assertEqual(consumer.commits, [0])
+        return producer.produced
+
+    def test_a_body_with_an_unsupported_schema_version_is_poison_even_with_a_passing_header(self):
+        # The transport only gates the ``bq-schema-version`` header; the runtime applies the body's
+        # own ``meta.schema_version`` (missing, null or not 1) before any handler, §6.5 poison path.
+        for name, text in self._versioned().items():
+            for headers in ((), [("bq-schema-version", b"1")]):
+                with self.subTest(body=name, headers=bool(headers)):
+                    produced = self._consume_versioned(text, headers, dead_letter=True)
+                    self.assertEqual([m["topic"] for m in produced], ["orders.dlq"])
+                    self.assertEqual(produced[0]["key"], b"k")
+                    dead = poison_dlq(self, produced[0]["value"])
+                    self.assertEqual(dead["job"], URN)  # the object body is spliced, not re-encoded
+                    self.assertIn("schema_version", dead["dead_letter"]["error"])
+
+    def test_an_unsupported_schema_version_follows_the_kafka_poison_settle_rules(self):
+        text = self._versioned()["schema-version-2"]
+        # DELETE drops it: nothing is written, the offset is committed.
+        produced = self._consume_versioned(text, on_unknown_urn=UnknownUrnStrategy.DELETE)
+        self.assertEqual(produced, [])
+        # DLQ off: the bounded FAIL path, a bare ``{"attempts": 1}`` goes to the first retry tier.
+        produced = self._consume_versioned(text, dead_letter=False)
+        self.assertEqual([m["topic"] for m in produced], ["orders.retry.1"])
+        self.assertEqual(json.loads(produced[0]["value"]), {"attempts": 1})
 
     def test_invalid_json_is_wrapped_under_raw_with_the_key_preserved(self):
         for key in self.KEYS:

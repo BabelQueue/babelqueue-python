@@ -884,7 +884,8 @@ class _LayoutScenario:
     def __init__(self, case: Mapping[str, Any]) -> None:
         self.case = case
         self.client = _redis_for_layout()
-        self.queue = redis_backend.unique_queue("bqlayout")
+        # Keep the case's own queue name in the key (dlq_key's `emails.high` case depends on its dot).
+        self.queue = f"{redis_backend.unique_queue('bqlayout')}-{case['queue']}"
         self.zset = case["layout"] == "zset"
         self.now = [0.0]
         options: Dict[str, Any] = {}
@@ -902,6 +903,20 @@ class _LayoutScenario:
     @property
     def ready_key(self) -> str:
         return f"queues:{self.queue}" if self.zset else self.queue
+
+    @property
+    def dlq_key(self) -> str:
+        """The default DLQ list of the case's layout (ADR-0043): ``queues:<queue>.dlq`` or the bare ``<queue>.dlq``."""
+        return f"queues:{self.queue}.dlq" if self.zset else f"{self.queue}.dlq"
+
+    @property
+    def dlq_notify_key(self) -> str:
+        return f"{self.dlq_key}:notify"
+
+    @property
+    def other_layout_dlq_key(self) -> str:
+        """The DLQ key the other layout would use; it must stay empty."""
+        return f"{self.queue}.dlq" if self.zset else f"queues:{self.queue}.dlq"
 
     def key(self, name: str) -> str:
         return {
@@ -964,6 +979,8 @@ class _LayoutScenario:
             self.transport.ack(self.reservation(step["reservation"]))
         elif op == "dead_letter":
             message = self.reservation(step["reservation"])
+            # The DLQ is the runtime's DEFAULT one (``<queue>.dlq``, ADR-0043): no explicit DLQ
+            # queue or key is configured; the transport maps that name through its layout.
             self.transport.dead_letter(message, f"{self.queue}.dlq", message.body)
         else:
             raise AssertionError(f"unknown redis_layout op {op!r}")
@@ -997,11 +1014,20 @@ class _LayoutScenario:
             actual_ready = list(self.client.lrange(self.ready_key, 0, -1))
             _ensure(actual_ready == wanted, f"ready (generated): {actual_ready[:3]!r}... != {wanted[:3]!r}...")
         if "ready_count" in expect:
-            count = self.client.llen(self.queue)
+            count = self.client.llen(self.ready_key)
             _ensure(count == expect["ready_count"], f"ready_count: {count} != {expect['ready_count']}")
         if "dlq_count" in expect:
-            count = self.client.llen(f"{self.queue}.dlq")
+            count = self.client.llen(self.dlq_key)
             _ensure(count == expect["dlq_count"], f"dlq_count: {count} != {expect['dlq_count']}")
+        if "dlq_notify_count" in expect:
+            count = self.client.llen(self.dlq_notify_key)
+            _ensure(count == expect["dlq_notify_count"], f"dlq_notify_count: {count} != {expect['dlq_notify_count']}")
+        if "other_layout_dlq_count" in expect:
+            count = self.client.llen(self.other_layout_dlq_key)
+            _ensure(
+                count == expect["other_layout_dlq_count"],
+                f"other_layout_dlq_count: {count} != {expect['other_layout_dlq_count']}",
+            )
         if "notify" in expect:
             count = self.client.llen(self.key("notify"))
             _ensure(count == expect["notify"], f"notify: {count} != {expect['notify']}")
@@ -1299,18 +1325,33 @@ def _eval_kafka_poison(case: Mapping[str, Any]) -> None:
         _ensure(message.body == body, "a poison record is handed over raw")
 
 
+def _declares_supported_version(body: str) -> bool:
+    """Whether ``body`` (a decoder-``ok`` JSON object) carries ``meta.schema_version`` equal to the
+    integer 1, read independently of the code under test."""
+    meta = json.loads(body).get("meta")
+    version = meta.get("schema_version") if isinstance(meta, dict) else None
+    return type(version) is int and version == 1
+
+
 def _eval_identity_verdict(case: Mapping[str, Any]) -> None:
     """``identity_verdict``: the core decoder's verdict outside Kafka (ADR-0036 decision 4), then
     the fate on a transport that does not classify poison itself (the memory transport): a
     ``poison`` body never reaches a handler and is dead-lettered as the ADR-0035 record with
-    ``reason: "poison"`` and the original body preserved; an ``ok`` body reaches its handler."""
+    ``reason: "poison"`` and the original body preserved; an ``ok`` body reaches its handler.
+
+    The section pins the *decoder* verdict only. Whether a decoded body also reaches a handler is the
+    runtime's own gate, which additionally requires a supported ``meta.schema_version``
+    (error-handling.md section 7, message-envelope.md section 8 rule 2: a body with no ``meta`` or a
+    missing / ``null`` / unsupported version is poison). Many ``ok`` bodies here are identity-only
+    and carry no ``meta``; for them the runtime fate is poison, not delivery."""
     body = case["body"]
     verdict = "ok" if EnvelopeCodec.poison_cause(body) is None else "poison"
     _ensure(verdict == case["expect"], f"verdict: {verdict!r} != {case['expect']!r}")
+    fate = verdict if verdict == "poison" or _declares_supported_version(body) else "poison"
 
     calls: List[Any] = []
     app = BabelQueue("memory://", queue="orders", dead_letter=True, max_attempts=3)
-    if verdict == "ok":
+    if fate == "ok":
         urn = EnvelopeCodec.urn(EnvelopeCodec.decode(body))  # must not raise
         _ensure(urn != "", "an ok body resolves an identity")
         app.register(urn, lambda data, meta: calls.append(urn))
@@ -1319,7 +1360,7 @@ def _eval_identity_verdict(case: Mapping[str, Any]) -> None:
     app.transport.publish("orders", body)
     app.consume("orders", max_messages=1, timeout=0.01, handle_signals=False)
 
-    if verdict == "ok":
+    if fate == "ok":
         _ensure(len(calls) == 1, "an ok body must reach its handler once")
         _ensure(app.transport.size("orders.dlq") == 0, "an ok body is not dead-lettered")
         return
@@ -1652,8 +1693,8 @@ class JobTypeConformanceTest(unittest.TestCase):
 
 
 class RunnerCaseIdTest(unittest.TestCase):
-    #: ``section -> number of case ids`` of the vendored conformance 1.9.0 manifest.
-    EXPECTED_COUNTS = {"identity_verdict": 97, "pulsar_exhaustion": 29, "trim": 35, "job_type": 11, "traceparent": 20, "delay": 9, "backoff": 29, "redis_layout": 59, "redis_delay": 8, "retry_backoff": 18, "kafka_poison": 92, "poison_dlq": 43, "idempotency": 7, "redis": 1, "rabbitmq": 1, "version_gate_pulsar": 17, "version_gate_artemis": 17, "version_gate_sqs": 17, "version_gate_asb": 17, "span-shape": 37, "trace-id": 43, "metrics": 29}
+    #: ``section -> number of case ids`` of the vendored conformance 1.12.0 manifest.
+    EXPECTED_COUNTS = {"identity_verdict": 97, "pulsar_exhaustion": 29, "trim": 35, "job_type": 11, "traceparent": 20, "delay": 9, "backoff": 29, "redis_layout": 68, "redis_delay": 8, "retry_backoff": 18, "kafka_poison": 92, "poison_dlq": 43, "idempotency": 7, "redis": 1, "rabbitmq": 1, "version_gate_pulsar": 17, "version_gate_artemis": 17, "version_gate_sqs": 17, "version_gate_asb": 17, "span-shape": 37, "trace-id": 43, "metrics": 29}
 
     def test_case_id_counts_match_the_manifest(self) -> None:
         for section, count in self.EXPECTED_COUNTS.items():

@@ -31,6 +31,7 @@ import logging
 import random
 import signal
 import threading
+from dataclasses import replace
 from types import FrameType
 from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional
 
@@ -398,16 +399,47 @@ class BabelQueue:
             gated = received.route_urn.startswith(_UNSUPPORTED_SCHEMA_ROUTE_PREFIX)
             # A body that does not decode, or has no identity, is poison (ADR-0036 decisions 4 and
             # 6): never decoded leniently into an empty envelope, never handed to a handler and
-            # never routed as an unknown URN. A transport that already hands its poison over under
-            # a poison route (Kafka, Redis) is not classified twice. A delivery that carries an
-            # out-of-band routing URN is exempt from the identity half of the rule only.
-            poison_cause = (
-                None
-                if gated or getattr(self.transport, "classifies_poison", False)
-                else EnvelopeCodec.poison_cause(
-                    received.body, require_identity=not received.route_urn
+            # never routed as an unknown URN. A delivery that carries an out-of-band routing URN is
+            # exempt from the identity half of the rule only.
+            #
+            # Every delivery, whichever transport it came from, also needs a supported
+            # ``meta.schema_version`` (error-handling.md section 7, message-envelope.md section 8
+            # rule 2; the Rust and Go runtimes apply the same gate): a body with no ``meta``, or
+            # whose version is missing, ``null`` or not 1, is poison. No handler runs for it and a
+            # retry cannot change the verdict. A transport that already hands its poison over under
+            # a poison route (Kafka, Redis) is not classified twice for the rest: only this version
+            # half is still applied here to a delivery it let through.
+            classifies = getattr(self.transport, "classifies_poison", False)
+            poison_cause = None
+            if gated:
+                pass
+            elif not classifies:
+                poison_cause = EnvelopeCodec.poison_cause(
+                    received.body,
+                    require_identity=not received.route_urn,
+                    require_schema_version=True,
                 )
-            )
+            elif received.route_urn != NON_NUMERIC_ATTEMPTS_ROUTE:
+                version_cause = EnvelopeCodec.poison_cause(
+                    received.body, require_identity=False, require_schema_version=True
+                )
+                if version_cause is not None:
+                    # The transport judged the record deliverable (Kafka checks only the
+                    # ``bq-schema-version`` header, not the body's own member). It takes the same
+                    # poison route a record the transport classified itself would have (broker-bindings
+                    # section 6.5): the runtime dead-letters it raw-wrapped, drops it on DELETE or
+                    # retries it through the bounded FAIL path.
+                    received = replace(
+                        received,
+                        route_urn=PoisonRoute(
+                            _UNSUPPORTED_SCHEMA_ROUTE_PREFIX + "poison",
+                            received.queue,
+                            received.queue,
+                            self._poison_attempts(received),
+                            version_cause,
+                        ),
+                    )
+                    gated = True
             envelope = (
                 {}
                 if gated or poison_cause is not None
