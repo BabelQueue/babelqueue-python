@@ -2733,7 +2733,7 @@
     ]
   },
   "redis_layout": {
-    "description": "Redis key names in the Laravel-compatible layout (broker-bindings.md \u00a71.1). Scope: `redis`. For each case, with the transport in its Laravel-compatible layout and `key_prefix` the Laravel default, the keys used for the logical `queue` MUST equal `expect`: `ready` (list), `delayed` (sorted set, scored by available-at), `reserved` (sorted set, scored by the retry-after deadline), `notify` (blocking-pop wake-up). The names in `cases` are pinned without a broker (no Redis needed). Conformance 1.6.0 adds the behavioural blocks below (ADR-0033, ADR-0034; broker-bindings.md \u00a71.1, \u00a71.6, \u00a71.7); a deviation from the section 1.1 layout (for example a transport that ships only a `<queue>:processing` reliable-queue layout) is an SDK bug to be fixed in that SDK's phase, not a reason to skip: no ADR authorises a skip here. Behavioural blocks (live Redis): `delayed_score`, `migrate`, `reserve`, `pcall_poison`, `release` (zset layout, \u00a71.1/\u00a71.6/\u00a71.7) and `processing_sweep`, `processing_token`, `late_ack`, `identical_copies`, `retry_after_null`, `lrem_count`, `malformed_member`, `orphan`, `legacy_release_gate`, `legacy_dlq_gate` (legacy `:processing` layout, \u00a71.7). RUNNER CONTRACT: the cases in `cases` need no Redis; every behavioural block needs a live Redis (the CI service container is `redis:7`). When the environment variable `BQ_REQUIRE_REDIS` is set, a runner that cannot reach Redis MUST FAIL (not skip); when it is unset the runner skips the behavioural blocks and logs that it did. Each SDK's Redis transport CI sets `BQ_REQUIRE_REDIS` together with a `redis:7` service container. CASE DSL: a behavioural case has `layout` (`zset` or `legacy`), `queue`, `retry_after` (seconds; JSON null = disabled), optional `migration_batch_size`, an initial `state`, and ordered `steps`. Each step is `{op, now, ..., as?, expect?}`, `now` being the clock the SDK must use (fractional epoch seconds; the runner pins the clock or passes it in). Ops: `push_delayed` (`delay`, `body`: the SDK's delayed push), `migrate` (the \u00a71.6 migrate, as run before a reserve), `reserve` (stores the reservation under `as`), `release` (`reservation`, `delay`), `ack` (`reservation`), `sweep` (the legacy \u00a71.7 sweep alone), `dead_letter` (`reservation`; the SDK's legacy-layout DLQ write, behind the same gate as release; `release` in the legacy layout is used with `delay: 0`). A `reservation` is an `as` name or an explicit `{token, raw}`. A reserve step may expect `outcome` (`delivered`, `empty` or `poison`), `handler_body` (the raw member exactly as the handler receives it) and `reported_attempts`. `state` and `expect` describe keys: zset layout `ready` (list of members, oldest first), `delayed` / `reserved` (lists of `{member, score}`, or `{member_json, score}` / `{body_json, score}` compared as parsed JSON because the reserve Lua re-encodes with cjson and the release body is SDK-encoded), `notify` (token count); `ready_generate` / `delayed_generate` `{count, member: \"item-%03d\", score}` expand to that many members; legacy layout `ready`, `processing` (list), `deadlines` (entries `{token, raw, score}` meaning member `<token>:<raw>`, or `{member, score}` for a verbatim member). A `token` of `\"<any>\"` matches any 32 lowercase hex characters (a new reservation's member is token + \":\" + raw; `tokens_distinct: true` also requires pairwise distinct tokens). A score of the string `\"+inf\"` is positive infinity. `expect` may also hold the counts `ready_count` (LLEN of the ready list `<queue>`) and `dlq_count` (LLEN of `<queue>.dlq`), used where the SDK-built body is not pinned (`legacy_release_gate`, `legacy_dlq_gate`). A key absent from `expect` is not asserted, and the DLQ key's content and the notify handling after a poison pop are deliberately not pinned. Members are compared byte for byte unless suffixed `_json`. Delayed-score formula: the same function as the `redis_delay` section (that section pins it over more inputs). Notes: the release body `attempts` is the raw body's `attempts` + 1 (equal to the count in the `:reserved` member), unknown keys and types and the `{}` / `[]` distinction are preserved (ADR-0031), the cjson-re-encoded `:reserved` member is exempt from byte-identity; the chunk size 100 of the migrate is observable only as completeness (the 250-item case), the SDK-visible `migration_batch_size` knob is tested with a small value.",
+    "description": "Redis key names in the Laravel-compatible layout (broker-bindings.md \u00a71.1). Scope: `redis`. For each case, with the transport in its Laravel-compatible layout and `key_prefix` the Laravel default, the keys used for the logical `queue` MUST equal `expect`: `ready` (list), `delayed` (sorted set, scored by available-at), `reserved` (sorted set, scored by the retry-after deadline), `notify` (blocking-pop wake-up). The names in `cases` are pinned without a broker (no Redis needed). Conformance 1.6.0 adds the behavioural blocks below (ADR-0033, ADR-0034; broker-bindings.md \u00a71.1, \u00a71.6, \u00a71.7); a deviation from the section 1.1 layout (for example a transport that ships only a `<queue>:processing` reliable-queue layout) is an SDK bug to be fixed in that SDK's phase, not a reason to skip: no ADR authorises a skip here. Behavioural blocks (live Redis): `delayed_score`, `migrate`, `reserve`, `pcall_poison`, `release` (zset layout, \u00a71.1/\u00a71.6/\u00a71.7) and `processing_sweep`, `processing_token`, `late_ack`, `identical_copies`, `retry_after_null`, `lrem_count`, `malformed_member`, `orphan`, `legacy_release_gate`, `legacy_dlq_gate` (legacy `:processing` layout, \u00a71.7), and, since 1.12.0, `dlq_key` (the default DLQ key, zset layout) and `legacy_dlq_key` (the default DLQ key, legacy layout), ADR-0043. RUNNER CONTRACT: the cases in `cases` need no Redis; every behavioural block needs a live Redis (the CI service container is `redis:7`). When the environment variable `BQ_REQUIRE_REDIS` is set, a runner that cannot reach Redis MUST FAIL (not skip); when it is unset the runner skips the behavioural blocks and logs that it did. Each SDK's Redis transport CI sets `BQ_REQUIRE_REDIS` together with a `redis:7` service container. CASE DSL: a behavioural case has `layout` (`zset` or `legacy`), `queue`, `retry_after` (seconds; JSON null = disabled), optional `migration_batch_size`, an initial `state`, and ordered `steps`. Each step is `{op, now, ..., as?, expect?}`, `now` being the clock the SDK must use (fractional epoch seconds; the runner pins the clock or passes it in). Ops: `push_delayed` (`delay`, `body`: the SDK's delayed push), `migrate` (the \u00a71.6 migrate, as run before a reserve), `reserve` (stores the reservation under `as`), `release` (`reservation`, `delay`), `ack` (`reservation`), `sweep` (the legacy \u00a71.7 sweep alone), `dead_letter` (`reservation`, optional `reason` `failed` (default) or `poison`; the SDK's DLQ write, in the legacy layout behind the same gate as release, in the zset layout the DLQ write followed by the `ZREM` of the reserved member, which a failed write must not perform (broker-bindings.md §1.1, ADR-0036 decision 7; block `dlq_key` since 1.12.0); `release` in the legacy layout is used with `delay: 0`). A `reservation` is an `as` name or an explicit `{token, raw}`. A reserve step may expect `outcome` (`delivered`, `empty` or `poison`), `handler_body` (the raw member exactly as the handler receives it) and `reported_attempts`. `state` and `expect` describe keys: zset layout `ready` (list of members, oldest first), `delayed` / `reserved` (lists of `{member, score}`, or `{member_json, score}` / `{body_json, score}` compared as parsed JSON because the reserve Lua re-encodes with cjson and the release body is SDK-encoded), `notify` (token count); `ready_generate` / `delayed_generate` `{count, member: \"item-%03d\", score}` expand to that many members; legacy layout `ready`, `processing` (list), `deadlines` (entries `{token, raw, score}` meaning member `<token>:<raw>`, or `{member, score}` for a verbatim member). A `token` of `\"<any>\"` matches any 32 lowercase hex characters (a new reservation's member is token + \":\" + raw; `tokens_distinct: true` also requires pairwise distinct tokens). A score of the string `\"+inf\"` is positive infinity. `expect` may also hold the counts `ready_count` (LLEN of the ready list of the case's layout: `<queue>` in the legacy layout, `<key_prefix><queue>` in the zset layout) and `dlq_count` (LLEN of the DLQ list: the bare `<queue>.dlq` in the legacy layout, `<key_prefix><queue>.dlq` in the zset layout), used where the SDK-built body is not pinned (`legacy_release_gate`, `legacy_dlq_gate`, `dlq_key`, `legacy_dlq_key`). Since 1.12.0 `dlq_notify_count` (LLEN of `<key_prefix><queue>.dlq:notify`; in the legacy layout `<queue>.dlq:notify`) and `other_layout_dlq_count` (LLEN of the DLQ list the other layout would use; see blocks `dlq_key` and `legacy_dlq_key`) are optional counts used only there. A key absent from `expect` is not asserted, and the DLQ key's content and the notify handling after a poison pop are deliberately not pinned. Members are compared byte for byte unless suffixed `_json`. Delayed-score formula: the same function as the `redis_delay` section (that section pins it over more inputs). Notes: the release body `attempts` is the raw body's `attempts` + 1 (equal to the count in the `:reserved` member), unknown keys and types and the `{}` / `[]` distinction are preserved (ADR-0031), the cjson-re-encoded `:reserved` member is exempt from byte-identity; the chunk size 100 of the migrate is observable only as completeness (the 250-item case), the SDK-visible `migration_batch_size` knob is tested with a small value.",
     "cases": [
       {
         "name": "simple-queue",
@@ -5150,6 +5150,200 @@
                 "deadlines": [],
                 "ready_count": 0,
                 "dlq_count": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "dlq_key": {
+      "description": "Redis DLQ key, zset layout (broker-bindings.md \u00a71.1 zset key table; ADR-0043; error-handling.md \u00a76). Scope: `redis`. New in 1.12.0 (added before the 1.12.0 release; the version number is unchanged). The default DLQ of a Redis transport is an ordinary queue named `<queue>.dlq`, written with the layout of the queue it belongs to: in the zset layout the ready list `<key_prefix><queue>.dlq` (default `queues:<queue>.dlq`) plus one token on `<key_prefix><queue>.dlq:notify` per record (the same push every zset producer does). The legacy layout is the sibling block `legacy_dlq_key`. A transport that writes the zset DLQ record anywhere else (for example the bare `<queue>.dlq`) fails this block and the SDK is fixed: no ADR authorises a skip (the one exception, a package with no Redis consumer, is stated below). Every SDK with a Redis transport implements the zset layout (ADR-0033), so a runner that claims 1.12.0 MUST run this block in full (live Redis, `BQ_REQUIRE_REDIS` as for every behavioural block; the key prefix is the default `queues:`). EXCEPTION (ADR-0010, ADR-0033): a runner of a package whose Redis transport only publishes and has no consumer (`php-sdk` `RedisTransport`; PHP consumes through the framework workers) cannot drive the `reserve` step every case here starts with, and, like the other behavioural blocks that need a Redis consumer (`reserve` and the rest), it reports each case of `dlq_key` as `skip`, with a reason that cites ADR-0010/ADR-0033 and says the package has no Redis consumer and that the consumer behaviour is run by `babelqueue/laravel` against live Redis. The exception covers only a package without a Redis consumer; every other runner of a Redis transport runs the block in full. Each case drives ONE dead-letter on a reservation with the SDK's DEFAULT DLQ naming (the runner MUST NOT configure an explicit DLQ queue or key) and asserts only counts, because the record's content is not pinned here (`poison_dlq` pins the poison record): `dlq_count` (LLEN of the DLQ list), `dlq_notify_count` (LLEN of `<key_prefix><queue>.dlq:notify`) and `other_layout_dlq_count` (LLEN of the bare `<queue>.dlq`, the key the legacy layout would use; always 0, so a transport that writes both keys fails). The step op is `dead_letter` with `reason` `failed` (the SDK's dead-letter of an exhausted message) or `poison` (the SDK's poison dead-letter, the ADR-0035 record, of a reservation that `reserve` reported as `poison`): the runner drives the SDK's real path for that reason, with dead-lettering enabled where the SDK has such a switch. Cases `reserve` first (`as`) and pass the reservation name.",
+      "cases": [
+        {
+          "name": "dlq-zset-failed-writes-prefixed-list-and-notify",
+          "source": "broker-bindings.md \u00a71.1 (DLQ rows of the zset key table) / \u00a71.7 legacy DLQ; ADR-0043; error-handling.md \u00a76",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "as": "r1",
+              "expect": {
+                "outcome": "delivered"
+              }
+            },
+            {
+              "op": "dead_letter",
+              "reservation": "r1",
+              "reason": "failed",
+              "now": 1000,
+              "expect": {
+                "reserved": [],
+                "ready_count": 0,
+                "dlq_count": 1,
+                "dlq_notify_count": 1,
+                "other_layout_dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "dlq-zset-poison-writes-prefixed-list-and-notify",
+          "source": "broker-bindings.md \u00a71.1 (DLQ rows of the zset key table) / \u00a71.7 legacy DLQ; ADR-0043; error-handling.md \u00a76",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "not-json"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "as": "r1",
+              "expect": {
+                "outcome": "poison"
+              }
+            },
+            {
+              "op": "dead_letter",
+              "reservation": "r1",
+              "reason": "poison",
+              "now": 1000,
+              "expect": {
+                "reserved": [],
+                "ready_count": 0,
+                "dlq_count": 1,
+                "dlq_notify_count": 1,
+                "other_layout_dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "dlq-zset-dotted-queue-writes-prefixed-list-and-notify",
+          "source": "broker-bindings.md \u00a71.1 (DLQ rows of the zset key table) / \u00a71.7 legacy DLQ; ADR-0043; error-handling.md \u00a76",
+          "layout": "zset",
+          "queue": "emails.high",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:emails:sent\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"emails.high\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "as": "r1",
+              "expect": {
+                "outcome": "delivered"
+              }
+            },
+            {
+              "op": "dead_letter",
+              "reservation": "r1",
+              "reason": "failed",
+              "now": 1000,
+              "expect": {
+                "reserved": [],
+                "ready_count": 0,
+                "dlq_count": 1,
+                "dlq_notify_count": 1,
+                "other_layout_dlq_count": 0
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "legacy_dlq_key": {
+      "description": "Redis DLQ key, legacy layout (broker-bindings.md \u00a71.7; ADR-0043; error-handling.md \u00a76). Scope: `redis`. New in 1.12.0. Sibling of `legacy_dlq_gate`: the default DLQ in the legacy layout is the bare list `<queue>.dlq` and the layout has no notify list, so none is written. Like every other `legacy_*` block it applies only to an SDK that implements the legacy `:processing` layout (ADR-0033): a runner of an SDK that does is subject to the same \"no skip\" rule as `legacy_dlq_gate` (live Redis, `BQ_REQUIRE_REDIS`); a zset-only transport (Laravel `babelqueue-redis`) omits the whole block as it omits the other `legacy_*` blocks, citing ADR-0033, and that is not a skip of a case. Cases are driven as in `dlq_key` (default DLQ naming, one `dead_letter` step with `reason` `failed` or `poison`) but give the `{token, raw}` of a seeded deadline member instead of a reservation name, as in `legacy_dlq_gate`, and assert `dlq_count` (LLEN of the bare `<queue>.dlq`), `dlq_notify_count` (LLEN of `<queue>.dlq:notify`, always 0) and `other_layout_dlq_count` (LLEN of the zset DLQ list `<key_prefix><queue>.dlq`, always 0).",
+      "cases": [
+        {
+          "name": "dlq-legacy-failed-writes-bare-list-without-notify",
+          "source": "broker-bindings.md \u00a71.1 (DLQ rows of the zset key table) / \u00a71.7 legacy DLQ; ADR-0043; error-handling.md \u00a76",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}",
+                "score": 2000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "dead_letter",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+              },
+              "reason": "failed",
+              "now": 1000,
+              "expect": {
+                "processing": [],
+                "deadlines": [],
+                "ready_count": 0,
+                "dlq_count": 1,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "dlq-legacy-poison-writes-bare-list-without-notify",
+          "source": "broker-bindings.md \u00a71.1 (DLQ rows of the zset key table) / \u00a71.7 legacy DLQ; ADR-0043; error-handling.md \u00a76",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "not-json"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "not-json",
+                "score": 2000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "dead_letter",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "not-json"
+              },
+              "reason": "poison",
+              "now": 1000,
+              "expect": {
+                "processing": [],
+                "deadlines": [],
+                "ready_count": 0,
+                "dlq_count": 1,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0
               }
             }
           ]

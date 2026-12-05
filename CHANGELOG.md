@@ -34,6 +34,9 @@ reaches a handler.
 ### Changed
 - Vendored conformance bumped to **1.12.0** (`tests/conformance/`, CI and release pins). `fetch.sh` is unchanged
   (`BQ_FETCH_SH_SHA256` stays).
+- The `redis_layout` runner asserts the `dlq_key` (zset) and `legacy_dlq_key` (legacy) blocks (ADR-0043); it now keeps each case's
+  own `queue` name in the Redis key (the dotted `emails.high` case) and reads `ready_count` from the layout's ready key (it read the
+  bare queue name in the zset layout). Test-only; no transport change.
 
 ## [1.26.0] - 2026-11-11
 
