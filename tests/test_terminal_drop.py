@@ -191,5 +191,123 @@ class TerminalDropTest(unittest.TestCase):
         self.assert_one_drop(records, "dead_letter_disabled", None, "3")
 
 
+class BrokerOwnedExhaustionTest(unittest.TestCase):
+    """ADR-0044 decision 5 (owner decision 2026-12-05): on a transport whose broker owns the terminal
+    decision (SQS ``RedrivePolicy``, Azure Service Bus ``MaxDeliveryCount``) an exhausted handler failure
+    and an unknown URN under ``fail`` with the DLQ off are neither deleted/completed nor a terminal drop:
+    SQS is left alone, Azure Service Bus abandons the lock (no explicit ``DeadLetter``)."""
+
+    URL = "http://fake/orders"
+
+    def sqs(self, **kwargs: Any) -> Any:
+        from babelqueue.sqs_transport import SqsTransport
+        from test_sqs_transport import FakeSQS
+
+        fake = FakeSQS()
+        fake.seed(self.URL, _body("urn:babel:other" if kwargs.pop("unknown", False) else URN), 3)  # count 3 = the cap
+        transport = SqsTransport("sqs://", client=fake, queue_url_prefix="http://fake")
+        app = BabelQueue(transport=transport, queue="orders", max_attempts=3, **kwargs)
+        return app, fake
+
+    def asb(self, unknown: bool = False, **kwargs: Any) -> Any:
+        from babelqueue.asb_transport import AsbTransport
+        from test_asb_transport import FakeClient, FakeReceived, FakeReceiver
+
+        received = FakeReceived(_body("urn:babel:other" if unknown else URN), delivery_count=3)
+        receiver = FakeReceiver([received])
+        app = BabelQueue(
+            transport=AsbTransport(client=FakeClient(receiver=receiver)), queue="orders", max_attempts=3, **kwargs
+        )
+        return app, receiver, received
+
+    def consume(self, app: BabelQueue) -> _Records:
+        app.register(URN, _fails)
+        with _Records() as records:
+            app.consume("orders", max_messages=1, timeout=0, handle_signals=False)
+        return records
+
+    def assert_native_not_a_drop(self, records: _Records) -> None:
+        self.assertEqual([], records.drops())
+        self.assertTrue(any("native mechanism" in r.getMessage() for r in records.records))
+
+    def test_sqs_exhausted_handler_failure_is_not_deleted(self) -> None:
+        app, fake = self.sqs()
+        records = self.consume(app)
+        self.assertEqual([], fake.deleted)  # the RedrivePolicy takes over after visibility expiry
+        self.assertEqual([], fake.sent)
+        self.assert_native_not_a_drop(records)
+
+    def test_sqs_unknown_urn_under_fail_at_the_cap_is_not_deleted(self) -> None:
+        app, fake = self.sqs(unknown=True)
+        records = self.consume(app)
+        self.assertEqual([], fake.deleted)
+        self.assertEqual([], fake.sent)
+        self.assert_native_not_a_drop(records)
+
+    def test_asb_exhausted_handler_failure_is_abandoned_not_completed_or_dead_lettered(self) -> None:
+        app, receiver, received = self.asb()
+        records = self.consume(app)
+        self.assertEqual([received], receiver.abandoned)  # MaxDeliveryCount takes over
+        self.assertEqual([], receiver.completed)
+        self.assertEqual([], receiver.dead_lettered)  # no explicit DeadLetter
+        self.assert_native_not_a_drop(records)
+
+    def test_asb_unknown_urn_under_fail_at_the_cap_is_abandoned(self) -> None:
+        app, receiver, received = self.asb(unknown=True)
+        records = self.consume(app)
+        self.assertEqual([received], receiver.abandoned)
+        self.assertEqual([], receiver.completed)
+        self.assertEqual([], receiver.dead_lettered)
+        self.assert_native_not_a_drop(records)
+
+    def test_the_capability_decides_not_the_transport_name(self) -> None:
+        # A plain NativeSettler (the SQS shape) is left untouched; an Abandoner (the ASB shape) abandons;
+        # a transport with neither still ends the message itself with the terminal-drop warning.
+        from babelqueue.transport import InMemoryTransport
+
+        class Native(InMemoryTransport):
+            natives: List[str] = []
+            acks = 0
+
+            def settle_native(self, message: ReceivedMessage, reason: str, description: str) -> None:
+                self.natives.append(reason)
+
+            def ack(self, message: ReceivedMessage) -> None:
+                self.acks += 1
+
+        class Abandoning(Native):
+            abandoned = 0
+
+            def abandon(self, message: ReceivedMessage) -> None:
+                self.abandoned += 1
+
+        for transport_class in (Native, Abandoning):
+            with self.subTest(transport=transport_class.__name__):
+                transport = transport_class()
+                transport.natives = []
+                app = BabelQueue(transport=transport, queue="orders", max_attempts=3)
+                app.register(URN, _fails)
+                with _Records() as records:
+                    app.dispatch(ReceivedMessage(body=_body(attempts=2), queue="orders"))
+                self.assertEqual(0, transport.acks)
+                self.assertEqual([], records.drops())
+        plain = InMemoryTransport()
+        app = BabelQueue(transport=plain, queue="orders", max_attempts=3)
+        app.register(URN, _fails)
+        with _Records() as records:
+            app.dispatch(ReceivedMessage(body=_body(attempts=2), queue="orders"))
+        self.assertEqual(1, len(records.drops()))
+
+    def test_the_dead_letter_strategy_with_the_dlq_off_stays_a_terminal_drop_on_sqs(self) -> None:
+        # ADR-0044 decision 4 is untouched: the ``dead_letter`` strategy with the DLQ off is a logged drop
+        # (DeleteMessage plus one warning), never a write and never the native hand-over.
+        app, fake = self.sqs(unknown=True, on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+        records = self.consume(app)
+        self.assertEqual(1, len(fake.deleted))
+        self.assertEqual([], fake.sent)
+        (record,) = records.drops()
+        self.assertEqual("dead_letter_disabled", record.reason)  # type: ignore[attr-defined]
+
+
 if __name__ == "__main__":
     unittest.main()

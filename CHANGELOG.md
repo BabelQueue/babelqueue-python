@@ -37,7 +37,13 @@ and nothing on the wire changes. A MINOR because it changes what a body with a l
   `Terminal drop: reason=... meta_id=... trace_id=... queue=... attempts=...` on `babelqueue.app`, and carry the same five
   names as `extra` fields on the record (`meta_id` / `trace_id` empty when the body is not an envelope, `attempts` empty
   when unknown). An explicit `on_unknown_urn=delete` and the `release` loop are not terminal drops. The retry bound is
-  unchanged (`max_attempts`).
+  unchanged (`max_attempts`). **SQS and Azure Service Bus are exempt** (their broker owns the terminal decision, ADR-0044
+  decision 5): with the DLQ off an exhausted handler failure and an unknown URN under `fail` that used up its attempts are
+  left to the broker, not deleted or completed and not a terminal drop (SQS: no `DeleteMessage`, visibility expiry then the
+  queue's `RedrivePolicy`; Azure Service Bus: `Abandon`, then `MaxDeliveryCount`, no explicit `DeadLetter`); they log the
+  existing "left to the broker's native mechanism" warning. Chosen by transport capability in the runtime
+  (`Abandoner` / `NativeSettler`), no transport changed. `on_unknown_urn=dead_letter` with the DLQ off stays a terminal drop
+  there too.
 - Vendored conformance bumped to **1.13.0** (`tests/conformance/`, CI and release pins; `fetch.sh` is unchanged, so
   `BQ_FETCH_SH_SHA256` stays). `identity_verdict` 97 -> 127 cases, `redis_layout` 68 -> 74 (`dlq_disabled`,
   `legacy_dlq_disabled`); the `pulsar_exhaustion` and `version_gate_*` DLQ-off `dead_letter` rows now expect a drop.

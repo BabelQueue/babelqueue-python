@@ -1151,10 +1151,51 @@ class BabelQueue:
             if isinstance(exc, UnknownUrnError) and not isinstance(exc, _PoisonRetryError)
             else "exhausted"
         )
+        # A transport whose broker owns the terminal decision (SQS: ``RedrivePolicy``; Azure Service Bus:
+        # ``MaxDeliveryCount``) is not dropped from: with the DLQ off the delivery is left to that
+        # mechanism, not deleted or completed, and this is not a terminal drop (ADR-0044 decision 5;
+        # broker-bindings 3.5 / 4.5: ``fail`` does not delete, retry exhaustion stays native).
+        if self._leave_to_broker(
+            received, reason,
+            "retries are exhausted after %d attempts and no dead-letter queue is configured" % attempts,
+        ):
+            return
         self._terminal_drop(
             received, reason, envelope, attempts,
             "retries are exhausted after %d attempts and no dead-letter queue is configured" % attempts,
         )
+
+    def _leave_to_broker(self, received: ReceivedMessage, reason: str, description: str) -> bool:
+        """Hand an exhausted delivery back to a broker that owns the terminal decision, and report whether
+        it did (``False``: the transport has no such mechanism and the caller ends the message itself).
+
+        Chosen by capability, never by name: a transport that can :class:`~babelqueue.transport.Abandoner`
+        abandons the lock, so the broker redelivers it until its own ``MaxDeliveryCount`` dead-letters
+        it (Azure Service Bus; **no** explicit ``DeadLetter``, unlike the poison route); a plain
+        :class:`~babelqueue.transport.NativeSettler` that does not dead-letter by itself leaves it
+        untouched (SQS: no ``DeleteMessage``, visibility expiry, then the queue's ``RedrivePolicy``).
+        Logged as a warning, never as a terminal drop; a failing settle is logged and leaves the
+        message unsettled for the broker to redeliver."""
+        transport = self.transport
+        if isinstance(transport, Abandoner):
+            logger.warning(
+                "Left to the broker's native mechanism (abandoned, not completed, not dead-lettered): "
+                "queue %r, route %r, reason %s: %s.",
+                received.queue, received.route_urn, reason, description,
+            )
+            try:
+                transport.abandon(received)
+            except Exception:  # noqa: BLE001 - reported, never kills the loop
+                logger.error(
+                    "Failed to abandon an exhausted message on queue %r; it stays locked until the "
+                    "lock lapses and the broker redelivers it.",
+                    received.queue,
+                    exc_info=True,
+                )
+            return True
+        if isinstance(transport, NativeSettler) and not isinstance(transport, NativeDeadLetterSettler):
+            return self._settle_native(received, reason, description)
+        return False
 
     def _dead_letter(
         self,

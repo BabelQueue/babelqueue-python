@@ -147,7 +147,14 @@ app.run()                               # consume forever (Ctrl-C to stop)
   meta_id=... trace_id=... queue=... attempts=...` (the same five names are `extra` fields on the
   record). The `dead_letter` strategy **never writes a DLQ record while `dead_letter` is off** (before
   1.28.0 it did). `on_unknown_urn=delete` and `release` are the operator's explicit choices and are not
-  terminal drops; SQS and Azure Service Bus keep leaving poison and version-gated bodies to the broker.
+  terminal drops. **SQS and Azure Service Bus are the exception, because their broker owns the
+  terminal decision** (ADR-0044 decision 5): with `dead_letter` off, an exhausted handler failure and an
+  unknown URN under `fail` that used up its attempts are **not deleted and not a terminal drop** on SQS
+  (no `DeleteMessage`; visibility expiry, then the queue's `RedrivePolicy`) and are **abandoned** on Azure
+  Service Bus (no `Complete`, no explicit `DeadLetter`; `MaxDeliveryCount` takes over); one
+  "left to the broker's native mechanism" warning is logged. Poison and version-gated bodies are left to
+  the broker there as before. `on_unknown_urn=dead_letter` with `dead_letter` off stays a terminal drop
+  on both (`DeleteMessage` / `Complete` plus the warning).
 - **Transports:** `redis://` (reliable-queue pattern; add `?laravel=1` to share a
   Redis queue with a Laravel BabelQueue worker using its reserved-set semantics —
   see below), `kafka://` (opt-in retry tiers, see below), `amqp://` (RabbitMQ via `pika`, with the contract AMQP properties)
