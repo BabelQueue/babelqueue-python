@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -69,14 +70,20 @@ def parse_envelope(raw: Any) -> Dict[str, Any]:
 
     For read-only projections of a body that is forwarded unchanged (e.g. a transport
     deriving broker attributes from it): logging a "dropped" key there would be false,
-    because the bytes on the wire keep it. Returns ``{}`` for malformed/non-object input.
+    because the bytes on the wire keep it. Returns ``{}`` for malformed/non-object input and for a body
+    holding a lone surrogate escape (poison, ADR-0045).
     Consumers that act on the envelope use :meth:`EnvelopeCodec.decode` instead.
     """
     try:
         decoded = json.loads(raw)
     except (ValueError, TypeError):
         return {}
-    return decoded if isinstance(decoded, dict) else {}
+    if not isinstance(decoded, dict) or has_lone_surrogate(raw):
+        # A lone surrogate escape is poison (ADR-0045), like :meth:`EnvelopeCodec.decode_lenient` says:
+        # keep the two in step, because a transport guards with this projection and then re-encodes
+        # ``decode_lenient``'s result (a non-empty projection must never meet an empty decode).
+        return {}
+    return decoded
 
 
 def has_forbidden_keys(envelope: Mapping[str, Any]) -> bool:
@@ -98,6 +105,63 @@ def has_invalid_utf8(text: str) -> bool:
     return any("\udc80" <= ch <= "\udcff" for ch in text)
 
 
+#: A surrogate-range ``\uXXXX`` escape (``\ud800``..``\udfff``, either hex case): the only thing that
+#: can make a body carry a lone surrogate, so the string-aware scan below runs only when one appears.
+_SURROGATE_ESCAPE_HINT = re.compile(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}")
+#: One JSON string token (valid JSON only: no quote can occur outside a string).
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.S)
+#: One escape of a JSON string: ``\uXXXX`` (group 1 = the four hex digits) or ``\<char>``. Taking an
+#: escaped backslash as one escape is what keeps ``"\\ud800"`` from being read as a surrogate.
+_JSON_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|.)", re.S)
+
+
+def _string_has_lone_surrogate(token: str) -> bool:
+    """Whether the escapes of one JSON string token hold a surrogate that is not part of a valid
+    pair (a high escape immediately followed by a low escape)."""
+    high_end = -1  # where the low half of a pending high surrogate must start
+    for match in _JSON_ESCAPE.finditer(token):
+        unit = match.group(1)
+        code = int(unit, 16) if unit is not None else None
+        if high_end >= 0:
+            if code is not None and 0xDC00 <= code <= 0xDFFF and match.start() == high_end:
+                high_end = -1
+                continue
+            return True  # a high surrogate followed by anything but its low half
+        if code is None:
+            continue
+        if 0xD800 <= code <= 0xDBFF:
+            high_end = match.end()
+        elif 0xDC00 <= code <= 0xDFFF:
+            return True  # a low surrogate with no high one before it
+    return high_end >= 0  # a high surrogate that ends the string
+
+
+def has_lone_surrogate(text: Any) -> bool:
+    """Whether the JSON ``text`` carries a UTF-16 surrogate that is not part of a valid pair, in any
+    string (an object member name or a value, at any depth), written as a ``\\uXXXX`` escape
+    (ADR-0045, message-envelope.md section 6.1, RFC 7493 section 2.1). A surrogate that is a *raw*
+    character is not this rule's business: it is how a transport carries an invalid UTF-8 byte
+    (``surrogateescape``), which :func:`has_invalid_utf8` and ADR-0035 section 2 own.
+
+    A valid pair (``\\ud83d\\ude00``, either hex case) is one code point and is fine; so is an escaped
+    backslash (``"\\\\ud800"``) and the boundary code units ``\\ud7ff`` / ``\\ue000``. The scan reads
+    the text, not the parsed value, so a repeated member that ``json.loads`` would drop is still
+    seen. Meant for text ``json.loads`` already accepted. Pure."""
+    if isinstance(text, (bytes, bytearray)):
+        try:
+            text = bytes(text).decode("utf-8")
+        except UnicodeDecodeError:
+            return False  # not text; the parser's own verdict stands
+    if not isinstance(text, str):
+        return False
+    if _SURROGATE_ESCAPE_HINT.search(text) is None:
+        return False
+    return any(
+        "\\u" in token and _string_has_lone_surrogate(token)
+        for token in _JSON_STRING.findall(text)
+    )
+
+
 def _is_valid_urn(value: Any) -> bool:
     """A usable identity: a string that is not blank under the ASCII set (ADR-0032 §5/§6).
 
@@ -112,7 +176,9 @@ def _parse_object(raw: Any) -> Optional[Dict[str, Any]]:
         decoded = json.loads(raw)
     except (ValueError, TypeError):
         return None
-    return decoded if isinstance(decoded, dict) else None
+    if not isinstance(decoded, dict) or has_lone_surrogate(raw):
+        return None  # a lone surrogate anywhere is poison (ADR-0045), like any undecodable body
+    return decoded
 
 
 def _fold_identity(decoded: Dict[str, Any]) -> Dict[str, Any]:
@@ -347,6 +413,11 @@ class EnvelopeCodec:
             parsed = json.loads(raw)
         except (ValueError, RecursionError, TypeError) as exc:
             return "the core decoder cannot parse the body: " + str(exc)
+        if has_lone_surrogate(raw):
+            # ADR-0045 (message-envelope.md section 6.1, RFC 7493 section 2.1): a surrogate that is
+            # not part of a valid pair, in any string, has no Unicode scalar value. Decoding it would
+            # corrupt it or crash the re-encode, so the body is poison, before the identity rule.
+            return "the body holds a lone UTF-16 surrogate in a JSON string (ADR-0045)"
         if not isinstance(parsed, dict):
             return "the JSON root is not an object"
         if require_identity and not (_is_valid_urn(parsed.get("job")) or _is_valid_urn(parsed.get("urn"))):

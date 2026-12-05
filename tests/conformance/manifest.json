@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "conformance_version": "1.12.0",
+  "conformance_version": "1.13.0",
   "sections": {
     "cases": {
       "scope": "core"
@@ -2733,7 +2733,7 @@
     ]
   },
   "redis_layout": {
-    "description": "Redis key names in the Laravel-compatible layout (broker-bindings.md \u00a71.1). Scope: `redis`. For each case, with the transport in its Laravel-compatible layout and `key_prefix` the Laravel default, the keys used for the logical `queue` MUST equal `expect`: `ready` (list), `delayed` (sorted set, scored by available-at), `reserved` (sorted set, scored by the retry-after deadline), `notify` (blocking-pop wake-up). The names in `cases` are pinned without a broker (no Redis needed). Conformance 1.6.0 adds the behavioural blocks below (ADR-0033, ADR-0034; broker-bindings.md \u00a71.1, \u00a71.6, \u00a71.7); a deviation from the section 1.1 layout (for example a transport that ships only a `<queue>:processing` reliable-queue layout) is an SDK bug to be fixed in that SDK's phase, not a reason to skip: no ADR authorises a skip here. Behavioural blocks (live Redis): `delayed_score`, `migrate`, `reserve`, `pcall_poison`, `release` (zset layout, \u00a71.1/\u00a71.6/\u00a71.7) and `processing_sweep`, `processing_token`, `late_ack`, `identical_copies`, `retry_after_null`, `lrem_count`, `malformed_member`, `orphan`, `legacy_release_gate`, `legacy_dlq_gate` (legacy `:processing` layout, \u00a71.7), and, since 1.12.0, `dlq_key` (the default DLQ key, zset layout) and `legacy_dlq_key` (the default DLQ key, legacy layout), ADR-0043. RUNNER CONTRACT: the cases in `cases` need no Redis; every behavioural block needs a live Redis (the CI service container is `redis:7`). When the environment variable `BQ_REQUIRE_REDIS` is set, a runner that cannot reach Redis MUST FAIL (not skip); when it is unset the runner skips the behavioural blocks and logs that it did. Each SDK's Redis transport CI sets `BQ_REQUIRE_REDIS` together with a `redis:7` service container. CASE DSL: a behavioural case has `layout` (`zset` or `legacy`), `queue`, `retry_after` (seconds; JSON null = disabled), optional `migration_batch_size`, an initial `state`, and ordered `steps`. Each step is `{op, now, ..., as?, expect?}`, `now` being the clock the SDK must use (fractional epoch seconds; the runner pins the clock or passes it in). Ops: `push_delayed` (`delay`, `body`: the SDK's delayed push), `migrate` (the \u00a71.6 migrate, as run before a reserve), `reserve` (stores the reservation under `as`), `release` (`reservation`, `delay`), `ack` (`reservation`), `sweep` (the legacy \u00a71.7 sweep alone), `dead_letter` (`reservation`, optional `reason` `failed` (default) or `poison`; the SDK's DLQ write, in the legacy layout behind the same gate as release, in the zset layout the DLQ write followed by the `ZREM` of the reserved member, which a failed write must not perform (broker-bindings.md §1.1, ADR-0036 decision 7; block `dlq_key` since 1.12.0); `release` in the legacy layout is used with `delay: 0`). A `reservation` is an `as` name or an explicit `{token, raw}`. A reserve step may expect `outcome` (`delivered`, `empty` or `poison`), `handler_body` (the raw member exactly as the handler receives it) and `reported_attempts`. `state` and `expect` describe keys: zset layout `ready` (list of members, oldest first), `delayed` / `reserved` (lists of `{member, score}`, or `{member_json, score}` / `{body_json, score}` compared as parsed JSON because the reserve Lua re-encodes with cjson and the release body is SDK-encoded), `notify` (token count); `ready_generate` / `delayed_generate` `{count, member: \"item-%03d\", score}` expand to that many members; legacy layout `ready`, `processing` (list), `deadlines` (entries `{token, raw, score}` meaning member `<token>:<raw>`, or `{member, score}` for a verbatim member). A `token` of `\"<any>\"` matches any 32 lowercase hex characters (a new reservation's member is token + \":\" + raw; `tokens_distinct: true` also requires pairwise distinct tokens). A score of the string `\"+inf\"` is positive infinity. `expect` may also hold the counts `ready_count` (LLEN of the ready list of the case's layout: `<queue>` in the legacy layout, `<key_prefix><queue>` in the zset layout) and `dlq_count` (LLEN of the DLQ list: the bare `<queue>.dlq` in the legacy layout, `<key_prefix><queue>.dlq` in the zset layout), used where the SDK-built body is not pinned (`legacy_release_gate`, `legacy_dlq_gate`, `dlq_key`, `legacy_dlq_key`). Since 1.12.0 `dlq_notify_count` (LLEN of `<key_prefix><queue>.dlq:notify`; in the legacy layout `<queue>.dlq:notify`) and `other_layout_dlq_count` (LLEN of the DLQ list the other layout would use; see blocks `dlq_key` and `legacy_dlq_key`) are optional counts used only there. A key absent from `expect` is not asserted, and the DLQ key's content and the notify handling after a poison pop are deliberately not pinned. Members are compared byte for byte unless suffixed `_json`. Delayed-score formula: the same function as the `redis_delay` section (that section pins it over more inputs). Notes: the release body `attempts` is the raw body's `attempts` + 1 (equal to the count in the `:reserved` member), unknown keys and types and the `{}` / `[]` distinction are preserved (ADR-0031), the cjson-re-encoded `:reserved` member is exempt from byte-identity; the chunk size 100 of the migrate is observable only as completeness (the 250-item case), the SDK-visible `migration_batch_size` knob is tested with a small value.",
+    "description": "Redis key names in the Laravel-compatible layout (broker-bindings.md \u00a71.1). Scope: `redis`. For each case, with the transport in its Laravel-compatible layout and `key_prefix` the Laravel default, the keys used for the logical `queue` MUST equal `expect`: `ready` (list), `delayed` (sorted set, scored by available-at), `reserved` (sorted set, scored by the retry-after deadline), `notify` (blocking-pop wake-up). The names in `cases` are pinned without a broker (no Redis needed). Conformance 1.6.0 adds the behavioural blocks below (ADR-0033, ADR-0034; broker-bindings.md \u00a71.1, \u00a71.6, \u00a71.7); a deviation from the section 1.1 layout (for example a transport that ships only a `<queue>:processing` reliable-queue layout) is an SDK bug to be fixed in that SDK's phase, not a reason to skip: no ADR authorises a skip here. Behavioural blocks (live Redis): `delayed_score`, `migrate`, `reserve`, `pcall_poison`, `release` (zset layout, \u00a71.1/\u00a71.6/\u00a71.7) and `processing_sweep`, `processing_token`, `late_ack`, `identical_copies`, `retry_after_null`, `lrem_count`, `malformed_member`, `orphan`, `legacy_release_gate`, `legacy_dlq_gate` (legacy `:processing` layout, \u00a71.7), and, since 1.12.0, `dlq_key` (the default DLQ key, zset layout) and `legacy_dlq_key` (the default DLQ key, legacy layout), ADR-0043, and, since 1.13.0, `dlq_disabled` (zset layout) and `legacy_dlq_disabled` (legacy layout): the terminal drop with the DLQ off, ADR-0044. RUNNER CONTRACT: the cases in `cases` need no Redis; every behavioural block needs a live Redis (the CI service container is `redis:7`). When the environment variable `BQ_REQUIRE_REDIS` is set, a runner that cannot reach Redis MUST FAIL (not skip); when it is unset the runner skips the behavioural blocks and logs that it did. Each SDK's Redis transport CI sets `BQ_REQUIRE_REDIS` together with a `redis:7` service container. CASE DSL: a behavioural case has `layout` (`zset` or `legacy`), `queue`, `retry_after` (seconds; JSON null = disabled), optional `migration_batch_size`, an initial `state`, and ordered `steps`. Each step is `{op, now, ..., as?, expect?}`, `now` being the clock the SDK must use (fractional epoch seconds; the runner pins the clock or passes it in). Ops: `push_delayed` (`delay`, `body`: the SDK's delayed push), `migrate` (the \u00a71.6 migrate, as run before a reserve), `reserve` (stores the reservation under `as`), `release` (`reservation`, `delay`), `ack` (`reservation`), `sweep` (the legacy \u00a71.7 sweep alone), `dead_letter` (`reservation`, optional `reason` `failed` (default) or `poison`; the SDK's DLQ write, in the legacy layout behind the same gate as release, in the zset layout the DLQ write followed by the `ZREM` of the reserved member, which a failed write must not perform (broker-bindings.md \u00a71.1, ADR-0036 decision 7; block `dlq_key` since 1.12.0); `release` in the legacy layout is used with `delay: 0`). Since 1.13.0 the op `terminal` (the SDK's consumer settles a reservation with dead-lettering OFF and a handler that fails or no handler for the URN, with the expectation `logged: {reason}`: exactly one warning record; see block `dlq_disabled`). A `reservation` is an `as` name or an explicit `{token, raw}`. A reserve step may expect `outcome` (`delivered`, `empty` or `poison`), `handler_body` (the raw member exactly as the handler receives it) and `reported_attempts`. `state` and `expect` describe keys: zset layout `ready` (list of members, oldest first), `delayed` / `reserved` (lists of `{member, score}`, or `{member_json, score}` / `{body_json, score}` compared as parsed JSON because the reserve Lua re-encodes with cjson and the release body is SDK-encoded), `notify` (token count); `ready_generate` / `delayed_generate` `{count, member: \"item-%03d\", score}` expand to that many members; legacy layout `ready`, `processing` (list), `deadlines` (entries `{token, raw, score}` meaning member `<token>:<raw>`, or `{member, score}` for a verbatim member). A `token` of `\"<any>\"` matches any 32 lowercase hex characters (a new reservation's member is token + \":\" + raw; `tokens_distinct: true` also requires pairwise distinct tokens). A score of the string `\"+inf\"` is positive infinity. `expect` may also hold the counts `ready_count` (LLEN of the ready list of the case's layout: `<queue>` in the legacy layout, `<key_prefix><queue>` in the zset layout) and `dlq_count` (LLEN of the DLQ list: the bare `<queue>.dlq` in the legacy layout, `<key_prefix><queue>.dlq` in the zset layout), used where the SDK-built body is not pinned (`legacy_release_gate`, `legacy_dlq_gate`, `dlq_key`, `legacy_dlq_key`). Since 1.12.0 `dlq_notify_count` (LLEN of `<key_prefix><queue>.dlq:notify`; in the legacy layout `<queue>.dlq:notify`) and `other_layout_dlq_count` (LLEN of the DLQ list the other layout would use; see blocks `dlq_key` and `legacy_dlq_key`) are optional counts used only there. A key absent from `expect` is not asserted, and the DLQ key's content and the notify handling after a poison pop are deliberately not pinned. Members are compared byte for byte unless suffixed `_json`. Delayed-score formula: the same function as the `redis_delay` section (that section pins it over more inputs). Notes: the release body `attempts` is the raw body's `attempts` + 1 (equal to the count in the `:reserved` member), unknown keys and types and the `{}` / `[]` distinction are preserved (ADR-0031), the cjson-re-encoded `:reserved` member is exempt from byte-identity; the chunk size 100 of the migrate is observable only as completeness (the 250-item case), the SDK-visible `migration_batch_size` knob is tested with a small value.",
     "cases": [
       {
         "name": "simple-queue",
@@ -5349,6 +5349,275 @@
           ]
         }
       ]
+    },
+    "dlq_disabled": {
+      "description": "Redis with the DLQ OFF: the terminal drop (broker-bindings.md section 1.3 \"Max attempts and DLQ off\"; ADR-0044; error-handling.md section 6.1). Scope: `redis`. New in 1.13.0, zset layout; the legacy sibling is `legacy_dlq_disabled`. When an SDK's consumer ends a message itself because the DLQ is off, it acks it (removes the reservation), writes NO DLQ record, retries nothing and writes exactly one warning log. Each case `reserve`s a message first (as in `dlq_key`), then runs ONE `terminal` step: `{op: \"terminal\", reservation, trigger, max_attempts, dead_letter: false, on_unknown_urn?, now, expect}`. The runner drives the SDK's REAL consumer path (the code a worker runs after the reserve), configured with dead-lettering OFF (`dead_letter` is always `false`: the SDK's switch or opt-out, with no explicit DLQ queue or key) and with the SDK's max-tries / max-attempts setting set to `max_attempts`. `trigger` `handler_fails`: a handler is registered for the body's URN and always throws. `trigger` `unknown_urn`: NO handler is registered for the body's URN and the unknown-URN strategy is `on_unknown_urn` (`fail` or `dead_letter`). The state bodies carry `attempts: 2`, so with `max_attempts: 3` the delivery is the one that reaches the cap (counted attempts = the stored `attempts` + 1 = 3, error-handling.md section 6); the `dead_letter` row is dropped at its first look whatever the cap says. Expectations: the reservation is gone (`reserved: []`), nothing is released or delayed (`ready_count: 0`, `delayed: []`), the DLQ was not written (`dlq_count`, `dlq_notify_count` and `other_layout_dlq_count` are all 0), and `expect.logged`: while the step runs the runner captures the SDK's warning-level records (the logger or observer the SDK uses for its drop warning, ADR-0044 decision 2) and asserts that EXACTLY ONE was emitted, that its `reason` equals `expect.logged.reason` (a structured field `reason`, or the substring `reason=<value>`) and that it contains the body's `meta.id`, the body's `trace_id` and the queue name. `reason`: `exhausted` (a handler failure at the cap), `unknown_urn` (strategy `fail` at the cap) or `dead_letter_disabled` (strategy `dead_letter`; the SDK never writes). Rows that carry `on_unknown_urn` apply only to an SDK that has the strategy option (Go, Python, Rust, Node, Laravel). The Java and .NET Redis consumers have none and apply the fixed `dead_letter` of broker-bindings.md section 1.3: they run the `dead_letter` row (their fixed behaviour) and report the `fail` row as `skip`, citing ADR-0044. EXCEPTIONS, reported as `skip` with the ADR that makes the case not applicable: Laravel `babelqueue-redis` fails an exhausted job and an unknown URN under `fail` into `failed_jobs` with its DLQ disabled, so its `handler_fails` and `fail` rows are `skip` citing ADR-0037 (decision 4) and ADR-0044; a package whose Redis transport has no consumer (`php-sdk` `RedisTransport`) reports every case as `skip` citing ADR-0010/ADR-0033, as for `dlq_key`. A poison body is not covered here: Redis dead-letters it in every configuration (`poison_dlq`, `dlq_key`). Live Redis and `BQ_REQUIRE_REDIS` as for every behavioural block. The case ids are unique across the two blocks.",
+      "cases": [
+        {
+          "name": "dlq-off-zset-handler-failure-at-cap-acks-and-logs-exhausted",
+          "source": "broker-bindings.md section 1.3 (Max attempts and DLQ off); ADR-0044; error-handling.md section 6.1",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "as": "r1",
+              "expect": {
+                "outcome": "delivered"
+              }
+            },
+            {
+              "op": "terminal",
+              "reservation": "r1",
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "dead_letter": false,
+              "now": 1000,
+              "expect": {
+                "reserved": [],
+                "delayed": [],
+                "ready_count": 0,
+                "dlq_count": 0,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0,
+                "logged": {
+                  "reason": "exhausted"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "dlq-off-zset-unknown-urn-fail-at-cap-acks-and-logs-unknown-urn",
+          "source": "broker-bindings.md section 1.3 (Max attempts and DLQ off); ADR-0044; error-handling.md section 6.1",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "as": "r1",
+              "expect": {
+                "outcome": "delivered"
+              }
+            },
+            {
+              "op": "terminal",
+              "reservation": "r1",
+              "trigger": "unknown_urn",
+              "max_attempts": 3,
+              "dead_letter": false,
+              "on_unknown_urn": "fail",
+              "now": 1000,
+              "expect": {
+                "reserved": [],
+                "delayed": [],
+                "ready_count": 0,
+                "dlq_count": 0,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0,
+                "logged": {
+                  "reason": "unknown_urn"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "dlq-off-zset-dead-letter-strategy-acks-and-logs-dead-letter-disabled",
+          "source": "broker-bindings.md section 1.3 (Max attempts and DLQ off); ADR-0044; error-handling.md section 6.1",
+          "layout": "zset",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "ready": [
+              "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "notify": 1
+          },
+          "steps": [
+            {
+              "op": "reserve",
+              "now": 1000,
+              "as": "r1",
+              "expect": {
+                "outcome": "delivered"
+              }
+            },
+            {
+              "op": "terminal",
+              "reservation": "r1",
+              "trigger": "unknown_urn",
+              "max_attempts": 3,
+              "dead_letter": false,
+              "on_unknown_urn": "dead_letter",
+              "now": 1000,
+              "expect": {
+                "reserved": [],
+                "delayed": [],
+                "ready_count": 0,
+                "dlq_count": 0,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0,
+                "logged": {
+                  "reason": "dead_letter_disabled"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "legacy_dlq_disabled": {
+      "description": "Redis with the DLQ OFF: the terminal drop, legacy layout (broker-bindings.md section 1.3 \"Max attempts and DLQ off\" and section 1.7; ADR-0044; error-handling.md section 6.1). Scope: `redis`. New in 1.13.0. Sibling of `dlq_disabled`, driven the same way (one `terminal` step with dead-lettering OFF, `max_attempts` 3, the same `trigger` / `on_unknown_urn` / `expect.logged` contract), but the cases start from a seeded `:processing` item with its deadline member and give the explicit `{token, raw}` reservation instead of a `reserve` step, as `legacy_dlq_gate` does. The stored body carries `attempts: 2`; a legacy reserve does not increment `attempts`, so the counted attempts are still the stored value + 1 = 3 and reach the cap. Expectations: the item left `:processing` and its deadline member left `:processing:deadlines` through the section 1.7 gate (`processing: []`, `deadlines: []`), nothing went back to the ready list (`ready_count: 0`), nothing was written to the bare `<queue>.dlq` (`dlq_count: 0`, `dlq_notify_count: 0`) or to the zset DLQ list (`other_layout_dlq_count: 0`), and exactly one warning with the expected `reason` was logged. Like every other `legacy_*` block it applies only to an SDK that implements the legacy `:processing` layout (ADR-0033): a runner of such an SDK is subject to the same \"no skip\" rule except for the exceptions listed in `dlq_disabled` (the `fail` row of a consumer without the strategy option); a zset-only transport (Laravel `babelqueue-redis`) omits the whole block, citing ADR-0033, and that is not a skip of a case.",
+      "cases": [
+        {
+          "name": "dlq-off-legacy-handler-failure-at-cap-acks-and-logs-exhausted",
+          "source": "broker-bindings.md section 1.3 (Max attempts and DLQ off); ADR-0044; error-handling.md section 6.1",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}",
+                "score": 2000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "terminal",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "dead_letter": false,
+              "now": 1000,
+              "expect": {
+                "processing": [],
+                "deadlines": [],
+                "ready_count": 0,
+                "dlq_count": 0,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0,
+                "logged": {
+                  "reason": "exhausted"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "dlq-off-legacy-unknown-urn-fail-at-cap-acks-and-logs-unknown-urn",
+          "source": "broker-bindings.md section 1.3 (Max attempts and DLQ off); ADR-0044; error-handling.md section 6.1",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}",
+                "score": 2000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "terminal",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":2}"
+              },
+              "trigger": "unknown_urn",
+              "max_attempts": 3,
+              "dead_letter": false,
+              "on_unknown_urn": "fail",
+              "now": 1000,
+              "expect": {
+                "processing": [],
+                "deadlines": [],
+                "ready_count": 0,
+                "dlq_count": 0,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0,
+                "logged": {
+                  "reason": "unknown_urn"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "dlq-off-legacy-dead-letter-strategy-acks-and-logs-dead-letter-disabled",
+          "source": "broker-bindings.md section 1.3 (Max attempts and DLQ off); ADR-0044; error-handling.md section 6.1",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 2000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "terminal",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "unknown_urn",
+              "max_attempts": 3,
+              "dead_letter": false,
+              "on_unknown_urn": "dead_letter",
+              "now": 1000,
+              "expect": {
+                "processing": [],
+                "deadlines": [],
+                "ready_count": 0,
+                "dlq_count": 0,
+                "dlq_notify_count": 0,
+                "other_layout_dlq_count": 0,
+                "logged": {
+                  "reason": "dead_letter_disabled"
+                }
+              }
+            }
+          ]
+        }
+      ]
     }
   },
   "redis_delay": {
@@ -6513,7 +6782,7 @@
     ]
   },
   "identity_verdict": {
-    "description": "Body classification outside Kafka (ADR-0036 decision 4; ADR-0032 section 6; error-handling.md section 3). Scope: `core`, because the decoder verdict is the same for every binding. For each case, feed `body` (a JSON string; it is the raw message body, so a case may hold invalid JSON, a BOM or duplicate keys) to the SDK core decoder and assert the verdict `expect`: `ok` - the body decodes into an envelope with a valid identity; `poison` - it does not (a decode error, or no valid identity). On a transport other than Kafka a `poison` body is never handed to a handler: it takes the poison route (broker-bindings.md section 5.5 and error-handling.md section 7; ADR-0035 record with `reason: poison`), not the unknown-URN strategies of error-handling.md section 3, which remain for a valid envelope whose URN has no handler. The case set starts with EVERY `kafka_poison` case (same names, bodies and order, the first 92 cases), with `no_identity` mapped to `poison` and `ok` / `poison` unchanged, so the two sections stay in step; the 5 cases after them are extra rows that pin the ADR-0036 decision 4 bodies `kafka_poison` does not hold (a blank or non-string `job` next to a valid `urn`, and a tab-only `job`) (a body with a valid identity but a wrongly typed known member is `poison` in both); a CI oracle derives the first 92 cases from `kafka_poison`, fails on any difference, and checks the extra rows with its own identity rule. The duplicate-key rule (the LAST value of a repeated top-level key wins) and the identity rule are those of `kafka_poison`: a `job` that is not a string is ignored; a blank (empty or whitespace-only) string `job` falls back to `urn`; a `urn` that is not a non-blank string is ignored; when neither is valid the body has no identity. Rows that pin the ADR-0036 decision 4 table (a `job` of `\"\"`, `\" \\t\"`, `null` or `{}` next to a valid `urn` is `ok`; see also the extra rows): a valid envelope (`full valid`) and a body whose only valid identity is `urn` (`urn alias string`), a blank `job` with a valid `urn` (`job blank with valid urn alias`), a non-string `job` with a valid `urn` (`job number with valid urn alias`) are `ok`; `{}` (`empty object`), a non-string `job` without `urn` (`job number`, `job null`), a non-string `urn` without `job` (`urn alias number`), non-object top-level values (`null literal`, `empty array`, `string`, `number`) and a non-JSON or empty body (`not json`, `empty`) are `poison`. The edge that a transport routes on an out-of-band identity property (Pulsar / Kafka `bq-job`) is outside this section.",
+    "description": "Body classification outside Kafka (ADR-0036 decision 4; ADR-0032 section 6; error-handling.md section 3). Scope: `core`, because the decoder verdict is the same for every binding. For each case, feed `body` (a JSON string; it is the raw message body, so a case may hold invalid JSON, a BOM or duplicate keys) to the SDK core decoder and assert the verdict `expect`: `ok` - the body decodes into an envelope with a valid identity; `poison` - it does not (a decode error, or no valid identity). On a transport other than Kafka a `poison` body is never handed to a handler: it takes the poison route (broker-bindings.md section 5.5 and error-handling.md section 7; ADR-0035 record with `reason: poison`), not the unknown-URN strategies of error-handling.md section 3, which remain for a valid envelope whose URN has no handler. The case set starts with EVERY `kafka_poison` case (same names, bodies and order, the first 92 cases), with `no_identity` mapped to `poison` and `ok` / `poison` unchanged, so the two sections stay in step; the 5 cases after them are extra rows that pin the ADR-0036 decision 4 bodies `kafka_poison` does not hold (a blank or non-string `job` next to a valid `urn`, and a tab-only `job`) (a body with a valid identity but a wrongly typed known member is `poison` in both); a CI oracle derives the first 92 cases from `kafka_poison`, fails on any difference, and checks the extra rows with its own identity rule. The duplicate-key rule (the LAST value of a repeated top-level key wins) and the identity rule are those of `kafka_poison`: a `job` that is not a string is ignored; a blank (empty or whitespace-only) string `job` falls back to `urn`; a `urn` that is not a non-blank string is ignored; when neither is valid the body has no identity. Rows that pin the ADR-0036 decision 4 table (a `job` of `\"\"`, `\" \\t\"`, `null` or `{}` next to a valid `urn` is `ok`; see also the extra rows): a valid envelope (`full valid`) and a body whose only valid identity is `urn` (`urn alias string`), a blank `job` with a valid `urn` (`job blank with valid urn alias`), a non-string `job` with a valid `urn` (`job number with valid urn alias`) are `ok`; `{}` (`empty object`), a non-string `job` without `urn` (`job number`, `job null`), a non-string `urn` without `job` (`urn alias number`), non-object top-level values (`null literal`, `empty array`, `string`, `number`) and a non-JSON or empty body (`not json`, `empty`) are `poison`. The edge that a transport routes on an out-of-band identity property (Pulsar / Kafka `bq-job`) is outside this section. Since 1.13.0 (ADR-0045, message-envelope.md section 6.1, error-handling.md section 7) the rows after the first 97 pin the lone-surrogate rule: a body that holds, in ANY JSON string (an object member name or a value, at any depth, in a known member, in `data` or in an unknown member), a `\\uXXXX` escape for a surrogate code unit that is not part of a valid pair is `poison` whatever its identity. A valid pair is a high surrogate escape (`\\uD800`-`\\uDBFF`) IMMEDIATELY followed by a low surrogate escape (`\\uDC00`-`\\uDFFF`); a high followed by a non-low escape, a high followed by a literal character, a high followed by a high, a low with no high before it, and a lone surrogate after a valid pair are all lone. Hex digits are case-insensitive. Rows that stay `ok` pin the other side of the rule: a valid pair (lower and upper case hex, the first and last pair, in a value and in a member name), an escaped backslash in front of surrogate-looking text (`\"\\\\ud800\"` is the six characters `\\ud800`), the code units just outside the range (`\\ud7ff`, `\\ue000`) and a raw non-BMP character. A runner feeds `body` to the core decoder unchanged: a decoder that substitutes U+FFFD or `?`, carries the body through, or reports `ok` fails the poison rows. Kafka consumers use the same core decoder; `kafka_poison` is not extended (the first 92 rows of this section mirror it).",
     "cases": [
       {
         "name": "empty",
@@ -6999,11 +7268,161 @@
         "name": "job space and tab without urn",
         "body": "{\"job\":\" \\t\"}",
         "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud800\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone low in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\udc00\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate high then non-low escape in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud800\\u0041\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate high then literal character in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud800x\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate low then high in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\udc00\\ud800\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate two highs in a row in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud800\\ud800\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high after a valid pair in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud83d\\ude00\\ud800\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate last high code unit in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\udbff\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate last low code unit in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\udfff\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate uppercase hex lone high in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\uD800\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high after an escaped backslash in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\\\\\ud800\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high in nested array in data",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"a\":[{\"b\":\"\\ud800\"}]},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high in data member name",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"\\ud800\":1},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high in job",
+        "body": "{\"job\":\"urn:bq:\\ud800\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone low in trace_id",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"\\udc00\",\"data\":{},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high in meta.id",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{},\"meta\":{\"id\":\"\\ud800\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high in unknown top-level member value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0,\"x\":\"\\ud800\"}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high in unknown top-level member name",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0,\"\\ud800\":1}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate valid pair in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud83d\\ude00\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate valid pair uppercase hex in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\uD83D\\uDE00\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate first and last valid pair in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud800\\udc00\\udbff\\udfff\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate valid pair in data member name",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"\\ud83d\\ude00\":1},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate valid pair in job",
+        "body": "{\"job\":\"urn:bq:\\ud83d\\ude00\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate escaped backslash before surrogate-looking text in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\\\ud800\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate code units just outside the range in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud7ff\\ue000\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate raw non-BMP character in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"😀\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate valid pair then lone low in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud83d\\ude00\\udc00\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate lone high then valid pair in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud800\\ud83d\\ude00\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "poison"
+      },
+      {
+        "name": "surrogate escaped pair after a literal character in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"a\\ud83d\\ude00b\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
+      },
+      {
+        "name": "surrogate valid pair then valid pair in data value",
+        "body": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"note\":\"\\ud83d\\ude00\\ud83d\\ude01\"},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+        "expect": "ok"
       }
     ]
   },
   "pulsar_exhaustion": {
-    "description": "Pulsar max-attempts settle decision (ADR-0036 decisions 1 and 2, amends ADR-0014; broker-bindings.md section 5.5 \"Max attempts and poison\"). Scope: `pulsar`. A pure function, no broker: for each case compute the outcome the consumer takes for a delivery and assert `expect`. Case `{name, kind, body_attempts?, bq_attempts?, redelivery_count, max_attempts?, dead_letter, on_unknown_urn?, expect}`. `kind`: `failed` (the handler throws), `unknown_urn` (an unmapped URN with no hook; strategy `fail`), `poison` (the body does not decode into an envelope, including an object with no valid identity, see `identity_verdict`). Inputs: `body_attempts` is the envelope's top-level `attempts` (absent for `poison`, which has no decodable body: its input is `bq_attempts` and `redelivery_count` only); `bq_attempts` is the `bq-attempts` message property, a string (absent = not set); `redelivery_count` is the native Pulsar RedeliveryCount (0-based); `max_attempts` absent = the default 3 (the total number of deliveries, the first included; a value below 1 is a SHOULD-level configuration error and is not a case); `dead_letter` is a boolean (dead-lettering on or off) and `off` has two meanings: in the Go and Python runtimes it is the dead-letter SETTING only, the DLQ target stays writable and the `dead_letter` strategy still writes a record; in the PHP `Consume\\Dispatcher` \"on\" means a `DeadLetterPublisher` is configured, so `off` means NO publisher and nothing can be written; `on_unknown_urn` absent = `fail`. Derivation: `reconciled` = `bq_attempts` when present and valid, else `body_attempts`, then `max(reconciled, redelivery_count)` (pulsar.attempts_reconciliation); `counted = reconciled + 1`. Decision. `failed` and `unknown_urn` (strategy `fail`): `counted < max_attempts` is `retry`; otherwise dead-lettering on is `dlq` (`reason` `failed` or `unknown_urn`, `dead_letter_attempts = counted`) and off is `drop` (acknowledge and log). `poison`: `on_unknown_urn: delete` is `drop`; `on_unknown_urn: dead_letter` is `dlq` with `reason: poison` whatever `dead_letter` says (the strategy writes the record where a DLQ writer exists; see `outcome_no_writer` below); dead-lettering on (strategy `fail` or `release`) is `dlq` with `reason: poison` and NO retry (the ADR-0035 record, `dead_letter_attempts` is not compared); dead-lettering off takes the bounded `fail` path (`release` is replaced by it) - `counted < max_attempts` is `retry`, otherwise `drop`. `unknown_urn` with `on_unknown_urn: delete` is `drop`; with `dead_letter` it is a direct `dlq` with `reason: unknown_urn` whatever `dead_letter` says (`dead_letter_attempts` is not compared; see `outcome_no_writer` below). `expect.outcome_no_writer` (optional, `drop`): present only on a row whose result differs for an SDK without a DLQ writer (the PHP `Dispatcher` without a publisher: `on_unknown_urn: dead_letter` is acknowledged, dropped and logged; owner decision 2026-10-25, ADR-0036 decision 3). A runner for such an SDK asserts `expect.outcome_no_writer` instead of `expect.outcome`; every other runner asserts `expect.outcome` and ignores the field; when the field is absent both kinds of SDK assert `expect.outcome`. On Kafka the PHP `Dispatcher` rethrows instead of dropping (outside this Pulsar-scoped section). Rows with any `on_unknown_urn` value (they are the rows with that key) apply only to an SDK that has the strategy option (the Go and Python runtimes and the PHP `Consume\\Dispatcher`, ADR-0036 decision 3); a runner for the Java, .NET or Node consumer, which have no such option, skips them and reports them as `skip`, not `pass`. `unknown_urn` with `release` is not a case: on Pulsar the Go and Python runtimes release it immediately without counting (the `unknown_urn_release_delay` known gap of broker-bindings.md section 5.5). Not covered here (no broker-less test): the DLQ write itself, the acknowledgement after a successful write, the negative acknowledgement after a failed one, and the PHP queue name of ADR-0036 decision 3; each SDK covers them in its own tests.",
+    "description": "Pulsar max-attempts settle decision (ADR-0036 decisions 1 and 2, amends ADR-0014; broker-bindings.md section 5.5 \"Max attempts and poison\"). Scope: `pulsar`. A pure function, no broker: for each case compute the outcome the consumer takes for a delivery and assert `expect`. Case `{name, kind, body_attempts?, bq_attempts?, redelivery_count, max_attempts?, dead_letter, on_unknown_urn?, expect}`. `kind`: `failed` (the handler throws), `unknown_urn` (an unmapped URN with no hook; strategy `fail`), `poison` (the body does not decode into an envelope, including an object with no valid identity, see `identity_verdict`). Inputs: `body_attempts` is the envelope's top-level `attempts` (absent for `poison`, which has no decodable body: its input is `bq_attempts` and `redelivery_count` only); `bq_attempts` is the `bq-attempts` message property, a string (absent = not set); `redelivery_count` is the native Pulsar RedeliveryCount (0-based); `max_attempts` absent = the default 3 (the total number of deliveries, the first included; a value below 1 is a SHOULD-level configuration error and is not a case); `dead_letter` is a boolean (dead-lettering on or off) and `off` means one thing since 1.13.0 (ADR-0044 decision 4): nothing is written to a DLQ (the dead-lettering setting is off, or, in the PHP `Consume\\Dispatcher`, no `DeadLetterPublisher` is configured); before 1.13.0 the Go and Python runtimes kept writing for the `dead_letter` strategy; `on_unknown_urn` absent = `fail`. Derivation: `reconciled` = `bq_attempts` when present and valid, else `body_attempts`, then `max(reconciled, redelivery_count)` (pulsar.attempts_reconciliation); `counted = reconciled + 1`. Decision. `failed` and `unknown_urn` (strategy `fail`): `counted < max_attempts` is `retry`; otherwise dead-lettering on is `dlq` (`reason` `failed` or `unknown_urn`, `dead_letter_attempts = counted`) and off is `drop` (acknowledge and log). `poison`: `on_unknown_urn: delete` is `drop`; `on_unknown_urn: dead_letter` is `dlq` with `reason: poison` when dead-lettering is on and `drop` when it is off (ADR-0044 decision 4: the strategy never writes while the DLQ is off; 1.13.0 changes this row, before it was `dlq` for a writable target); dead-lettering on (strategy `fail` or `release`) is `dlq` with `reason: poison` and NO retry (the ADR-0035 record, `dead_letter_attempts` is not compared); dead-lettering off takes the bounded `fail` path (`release` is replaced by it) - `counted < max_attempts` is `retry`, otherwise `drop`. `unknown_urn` with `on_unknown_urn: delete` is `drop`; with `dead_letter` it is a direct `dlq` with `reason: unknown_urn` when dead-lettering is on (`dead_letter_attempts` is not compared) and `drop` when it is off (1.13.0, as for `poison`). `expect.outcome_no_writer` is gone since 1.13.0: with `dead_letter: false` meaning \"nothing can be written\" for every SDK, the PHP `Dispatcher` without a publisher and the Go/Python/Rust runtimes with the setting off take the same `drop`, so no row carries the field; a runner written for 1.12.0 that reads it when present and otherwise asserts `expect.outcome` passes unchanged. `drop` is the terminal drop of ADR-0044 (the SDK acknowledges the message and writes one warning log with `reason` `exhausted`, `unknown_urn` or `dead_letter_disabled`); this pure function does not assert the log (each SDK locks it with its own test; the Redis blocks `dlq_disabled` / `legacy_dlq_disabled` assert it where a broker-backed test exists). On Kafka the PHP `Dispatcher` rethrows instead of dropping (outside this Pulsar-scoped section). Rows with any `on_unknown_urn` value (they are the rows with that key) apply only to an SDK that has the strategy option (the Go and Python runtimes and the PHP `Consume\\Dispatcher`, ADR-0036 decision 3); a runner for the Java, .NET or Node consumer, which have no such option, skips them and reports them as `skip`, not `pass`. `unknown_urn` with `release` is not a case: on Pulsar the Go and Python runtimes release it immediately without counting (the `unknown_urn_release_delay` known gap of broker-bindings.md section 5.5). Not covered here (no broker-less test): the DLQ write itself, the acknowledgement after a successful write, the negative acknowledgement after a failed one, and the PHP queue name of ADR-0036 decision 3; each SDK covers them in its own tests.",
     "cases": [
       {
         "name": "failed-reconciled-0-dlq-on-retries",
@@ -7217,15 +7636,13 @@
         }
       },
       {
-        "name": "poison-dead-letter-strategy-dlq-off-dead-letters",
+        "name": "poison-dead-letter-strategy-dlq-off-drops",
         "kind": "poison",
         "redelivery_count": 0,
         "dead_letter": false,
         "on_unknown_urn": "dead_letter",
         "expect": {
-          "outcome": "dlq",
-          "reason": "poison",
-          "outcome_no_writer": "drop"
+          "outcome": "drop"
         }
       },
       {
@@ -7240,16 +7657,14 @@
         }
       },
       {
-        "name": "unknown-urn-dead-letter-strategy-dlq-off-dead-letters-directly",
+        "name": "unknown-urn-dead-letter-strategy-dlq-off-drops",
         "kind": "unknown_urn",
         "body_attempts": 0,
         "redelivery_count": 0,
         "dead_letter": false,
         "on_unknown_urn": "dead_letter",
         "expect": {
-          "outcome": "dlq",
-          "reason": "unknown_urn",
-          "outcome_no_writer": "drop"
+          "outcome": "drop"
         }
       },
       {
@@ -7324,7 +7739,7 @@
     ]
   },
   "version_gate_pulsar": {
-    "description": "Version-gate settle rule for Apache Pulsar (broker-bindings.md section 5.7, property `bq-schema-version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `pulsar`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. A row with any value other than `fail` applies only to an SDK whose consumer has the strategy option; the Java, .NET and Node Pulsar consumers have none (they behave as `fail`), so a runner for one of them reports those rows as `skip` citing ADR-0037, not as `pass`. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; for the `dead_letter` strategy with `off` see `expect.outcome_no_writer`). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where an SDK with a writable DLQ target writes and an SDK without a writer asserts `outcome_no_writer` instead. `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; negative acknowledgement). With dead-lettering off and a strategy other than `dead_letter` the outcome is `ack` (acknowledged and dropped, logged). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer`: optional; a runner for an SDK in which `dead_letter: off` means NO DLQ writer exists (no publisher, sender or queue URL) asserts it instead of `expect.outcome`. It is present exactly on the rows with strategy `dead_letter` and `dead_letter: off`, where the two kinds differ (here: `ack`). Absent = both kinds assert `expect.outcome`. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
+    "description": "Version-gate settle rule for Apache Pulsar (broker-bindings.md section 5.7, property `bq-schema-version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `pulsar`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. A row with any value other than `fail` applies only to an SDK whose consumer has the strategy option; the Java, .NET and Node Pulsar consumers have none (they behave as `fail`), so a runner for one of them reports those rows as `skip` citing ADR-0037, not as `pass`. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; since 1.13.0 the `dead_letter` strategy with `off` writes nothing, ADR-0044 decision 4). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where it is an input that must NOT matter: nothing is written whatever the write would do (ADR-0044 decision 4; before 1.13.0 an SDK whose DLQ target stayed writable, Go and Python, wrote the raw record there). `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; negative acknowledgement). With dead-lettering off and any strategy other than `delete` (the `dead_letter` strategy included, ADR-0044 decision 4) the outcome is `ack` (acknowledged and dropped, logged). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer` is gone since 1.13.0 (no row carries it): `dead_letter: off` now means 'nothing is written' in every SDK, so the SDK with a writable target and the SDK without a writer settle the `dead_letter` strategy rows alike; a runner written for 1.12.0 that reads it when present and otherwise asserts `expect.outcome` passes unchanged. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
     "incoming_bodies": [
       {
         "name": "pretty-printed-escaped",
@@ -7479,9 +7894,7 @@
         "dead_letter": "off",
         "dlq_write": "ok",
         "expect": {
-          "outcome": "dlq_raw",
-          "record": "incoming_body",
-          "outcome_no_writer": "ack"
+          "outcome": "ack"
         }
       },
       {
@@ -7490,14 +7903,13 @@
         "dead_letter": "off",
         "dlq_write": "fails",
         "expect": {
-          "outcome": "unsettled",
-          "outcome_no_writer": "ack"
+          "outcome": "ack"
         }
       }
     ]
   },
   "version_gate_artemis": {
-    "description": "Version-gate settle rule for Apache ActiveMQ Artemis (broker-bindings.md section 7.7, property `bq_schema_version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `artemis`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. Every row is asserted: the Java, .NET, Node, Go and Python consumers of this binding have the strategy option, so none of its rows may be skipped for lack of it. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; for the `dead_letter` strategy with `off` see `expect.outcome_no_writer`). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where an SDK with a writable DLQ target writes and an SDK without a writer asserts `outcome_no_writer` instead. `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; JMS `session.recover()` / AMQP `released`). With dead-lettering off and a strategy other than `dead_letter` the outcome is `ack` (acknowledged and dropped, logged). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer`: optional; a runner for an SDK in which `dead_letter: off` means NO DLQ writer exists (no publisher, sender or queue URL) asserts it instead of `expect.outcome`. It is present exactly on the rows with strategy `dead_letter` and `dead_letter: off`, where the two kinds differ (here: `ack`). Absent = both kinds assert `expect.outcome`. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
+    "description": "Version-gate settle rule for Apache ActiveMQ Artemis (broker-bindings.md section 7.7, property `bq_schema_version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `artemis`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. Every row is asserted: the Java, .NET, Node, Go and Python consumers of this binding have the strategy option, so none of its rows may be skipped for lack of it. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; since 1.13.0 the `dead_letter` strategy with `off` writes nothing, ADR-0044 decision 4). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where it is an input that must NOT matter: nothing is written whatever the write would do (ADR-0044 decision 4; before 1.13.0 an SDK whose DLQ target stayed writable, Go and Python, wrote the raw record there). `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; JMS `session.recover()` / AMQP `released`). With dead-lettering off and any strategy other than `delete` (the `dead_letter` strategy included, ADR-0044 decision 4) the outcome is `ack` (acknowledged and dropped, logged). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer` is gone since 1.13.0 (no row carries it): `dead_letter: off` now means 'nothing is written' in every SDK, so the SDK with a writable target and the SDK without a writer settle the `dead_letter` strategy rows alike; a runner written for 1.12.0 that reads it when present and otherwise asserts `expect.outcome` passes unchanged. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
     "incoming_bodies": [
       {
         "name": "pretty-printed-escaped",
@@ -7652,9 +8064,7 @@
         "dead_letter": "off",
         "dlq_write": "ok",
         "expect": {
-          "outcome": "dlq_raw",
-          "record": "incoming_body",
-          "outcome_no_writer": "ack"
+          "outcome": "ack"
         }
       },
       {
@@ -7663,14 +8073,13 @@
         "dead_letter": "off",
         "dlq_write": "fails",
         "expect": {
-          "outcome": "unsettled",
-          "outcome_no_writer": "ack"
+          "outcome": "ack"
         }
       }
     ]
   },
   "version_gate_sqs": {
-    "description": "Version-gate settle rule for Amazon SQS (broker-bindings.md section 3.7, message attribute `bq-schema-version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `sqs`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. Every row is asserted: the Java, .NET, Node, Go and Python consumers of this binding have the strategy option, so none of its rows may be skipped for lack of it. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; for the `dead_letter` strategy with `off` see `expect.outcome_no_writer`). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where an SDK with a writable DLQ target writes and an SDK without a writer asserts `outcome_no_writer` instead. `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; no `DeleteMessage`). With dead-lettering off and a strategy other than `dead_letter` the outcome is `native` (the SDK does not settle it and leaves it to the broker's native mechanism: SQS no `DeleteMessage`, so visibility expiry redelivers it and the queue's `RedrivePolicy` / retention applies; it is reported, not retried by the SDK). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer`: optional; a runner for an SDK in which `dead_letter: off` means NO DLQ writer exists (no publisher, sender or queue URL) asserts it instead of `expect.outcome`. It is present exactly on the rows with strategy `dead_letter` and `dead_letter: off`, where the two kinds differ (here: `native`). Absent = both kinds assert `expect.outcome`. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
+    "description": "Version-gate settle rule for Amazon SQS (broker-bindings.md section 3.7, message attribute `bq-schema-version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `sqs`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. Every row is asserted: the Java, .NET, Node, Go and Python consumers of this binding have the strategy option, so none of its rows may be skipped for lack of it. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; since 1.13.0 the `dead_letter` strategy with `off` writes nothing, ADR-0044 decision 4). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where it is an input that must NOT matter: nothing is written whatever the write would do (ADR-0044 decision 4; before 1.13.0 an SDK whose DLQ target stayed writable, Go and Python, wrote the raw record there). `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; no `DeleteMessage`). With dead-lettering off and any strategy other than `delete` (the `dead_letter` strategy included, ADR-0044 decision 4) the outcome is `native` (the SDK does not settle it and leaves it to the broker's native mechanism: SQS no `DeleteMessage`, so visibility expiry redelivers it and the queue's `RedrivePolicy` / retention applies; it is reported, not retried by the SDK). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer` is gone since 1.13.0 (no row carries it): `dead_letter: off` now means 'nothing is written' in every SDK, so the SDK with a writable target and the SDK without a writer settle the `dead_letter` strategy rows alike; a runner written for 1.12.0 that reads it when present and otherwise asserts `expect.outcome` passes unchanged. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
     "incoming_bodies": [
       {
         "name": "pretty-printed-escaped",
@@ -7825,9 +8234,7 @@
         "dead_letter": "off",
         "dlq_write": "ok",
         "expect": {
-          "outcome": "dlq_raw",
-          "record": "incoming_body",
-          "outcome_no_writer": "native"
+          "outcome": "native"
         }
       },
       {
@@ -7836,14 +8243,13 @@
         "dead_letter": "off",
         "dlq_write": "fails",
         "expect": {
-          "outcome": "unsettled",
-          "outcome_no_writer": "native"
+          "outcome": "native"
         }
       }
     ]
   },
   "version_gate_asb": {
-    "description": "Version-gate settle rule for Azure Service Bus (broker-bindings.md section 4.7, application property `bq-schema-version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `asb`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. A row with any value other than `fail` applies only to an SDK whose consumer has the strategy option; the Java, .NET and Node Azure Service Bus consumers have only an `onUnknownUrn` callback and no strategy option (they behave as `fail`), so a runner for one of them reports those rows as `skip` citing ADR-0037, not as `pass`; the Go and Python consumers have the option and assert every row. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; for the `dead_letter` strategy with `off` see `expect.outcome_no_writer`). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where an SDK with a writable DLQ target writes and an SDK without a writer asserts `outcome_no_writer` instead. `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; `Abandon`). With dead-lettering off and a strategy other than `dead_letter` the outcome is `native` (the SDK does not settle it and leaves it to the broker's native mechanism: an explicit native `DeadLetter(...)` into `$DeadLetterQueue` or `Abandon` until `MaxDeliveryCount`; it is reported, not retried by the SDK). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer`: optional; a runner for an SDK in which `dead_letter: off` means NO DLQ writer exists (no publisher, sender or queue URL) asserts it instead of `expect.outcome`. It is present exactly on the rows with strategy `dead_letter` and `dead_letter: off`, where the two kinds differ (here: `native`). Absent = both kinds assert `expect.outcome`. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
+    "description": "Version-gate settle rule for Azure Service Bus (broker-bindings.md section 4.7, application property `bq-schema-version`) (ADR-0037 decision 1; broker-bindings.md section 5.7 \"Version-gate settle rule\"). Scope: `asb`. A pure function, no broker: for each case compute how the consumer settles a delivery whose schema-version property is present, not null, not blank and not the supported version, and assert `expect`. Which property values are version-gated is NOT decided here: the `schema_version_gate` block of this binding already locks the trigger. A runner feeds the delivery a property value that gates (any of that block's rejected values, for example `2`). Case `{name, on_unknown_urn?, dead_letter, dlq_write?, bq_attempts?, expect}`. `on_unknown_urn`: `fail` | `delete` | `release` | `dead_letter`; absent = `fail`. A row with any value other than `fail` applies only to an SDK whose consumer has the strategy option; the Java, .NET and Node Azure Service Bus consumers have only an `onUnknownUrn` callback and no strategy option (they behave as `fail`), so a runner for one of them reports those rows as `skip` citing ADR-0037, not as `pass`; the Go and Python consumers have the option and assert every row. `release` behaves as `fail` for a version-gated delivery (it is never released). The version gate reads only the explicitly configured `on_unknown_urn` strategy; with none configured it is `fail`. An `onUnknownUrn` hook, any strategy a hook implies (a hook-only Java or Node SQS consumer would otherwise be `delete`) and a hook's precedence over the strategy (the .NET SQS consumer) do not affect it: the hook is for an unknown URN only, so a hook-only consumer settles these rows as `fail`. `dead_letter`: `on` | `off` (dead-lettering on or off, each SDK's existing meaning; since 1.13.0 the `dead_letter` strategy with `off` writes nothing, ADR-0044 decision 4). `dlq_write`: `ok` | `fails`, whether the write of the raw record to `<queue>.dlq` succeeds; absent = `ok` (ADR-0037). It is read only on rows whose `expect.outcome` writes a record (`dlq_raw` or `unsettled`); it is present on those rows, and also on the `dead_letter` strategy rows with `dead_letter: off`, where it is an input that must NOT matter: nothing is written whatever the write would do (ADR-0044 decision 4; before 1.13.0 an SDK whose DLQ target stayed writable, Go and Python, wrote the raw record there). `bq_attempts`: optional, the `bq-attempts` property as a string; present only to show that the outcome does not depend on it (the rule applies on the first delivery, with no retry, whatever the attempts, the native redelivery count or the max-attempts setting say). `expect.outcome`: `ack` | `dlq_raw` (the raw record is written to `<queue>.dlq`, then the delivery is acknowledged) | `unsettled` (the write failed: the delivery is neither acknowledged nor retried by the SDK and the failure is reported; `Abandon`). With dead-lettering off and any strategy other than `delete` (the `dead_letter` strategy included, ADR-0044 decision 4) the outcome is `native` (the SDK does not settle it and leaves it to the broker's native mechanism: an explicit native `DeadLetter(...)` into `$DeadLetterQueue` or `Abandon` until `MaxDeliveryCount`; it is reported, not retried by the SDK). `expect.record` (only on `dlq_raw` rows): `incoming_body`, the record written to `<queue>.dlq` has a body equal to the incoming body byte for byte and carries no `dead_letter` block (no re-encoding, no ADR-0035 wrapping). A runner checks it against every body of `incoming_bodies`, which are deliberately not in canonical form, so a writer that decodes and re-encodes fails. `expect.outcome_no_writer` is gone since 1.13.0 (no row carries it): `dead_letter: off` now means 'nothing is written' in every SDK, so the SDK with a writable target and the SDK without a writer settle the `dead_letter` strategy rows alike; a runner written for 1.12.0 that reads it when present and otherwise asserts `expect.outcome` passes unchanged. In every case the delivery is never decoded, no handler and no `onUnknownUrn` hook is called, and nothing is retried. The Laravel driver for this binding (if any) falls under the ADR-0037 decision 4 exception and reports every case of this section as `skip` with reason `ADR-0037 decision 4`; a package with no consumer for this binding (produce-only) follows the rule of the existing `sqs` / `artemis` binding sections (see README, \"Added in 1.8.0\"). Out of scope: Kafka (a version-gated record takes the section 6.5 poison path) and RabbitMQ.",
     "incoming_bodies": [
       {
         "name": "pretty-printed-escaped",
@@ -7998,9 +8404,7 @@
         "dead_letter": "off",
         "dlq_write": "ok",
         "expect": {
-          "outcome": "dlq_raw",
-          "record": "incoming_body",
-          "outcome_no_writer": "native"
+          "outcome": "native"
         }
       },
       {
@@ -8009,8 +8413,7 @@
         "dead_letter": "off",
         "dlq_write": "fails",
         "expect": {
-          "outcome": "unsettled",
-          "outcome_no_writer": "native"
+          "outcome": "native"
         }
       }
     ]

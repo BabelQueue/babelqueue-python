@@ -982,11 +982,71 @@ class _LayoutScenario:
             # The DLQ is the runtime's DEFAULT one (``<queue>.dlq``, ADR-0043): no explicit DLQ
             # queue or key is configured; the transport maps that name through its layout.
             self.transport.dead_letter(message, f"{self.queue}.dlq", message.body)
+        elif op == "terminal":
+            observed["logged"] = self.terminal(step)
         else:
             raise AssertionError(f"unknown redis_layout op {op!r}")
         return observed
 
+    def terminal(self, step: Mapping[str, Any]) -> List[logging.LogRecord]:
+        """The ``terminal`` op (1.13.0, ADR-0044): settle a reservation through the runtime's REAL consumer
+        path (:meth:`BabelQueue.dispatch`) with dead-lettering OFF, and return the warning-level records the
+        SDK wrote while it ran. ``handler_fails``: a handler for the body's URN always throws;
+        ``unknown_urn``: none is registered and the strategy is ``on_unknown_urn``."""
+        message = self.reservation(step["reservation"])
+        _ensure(step["dead_letter"] is False, "a terminal step runs with dead-lettering off")
+        app = BabelQueue(
+            transport=self.transport,
+            queue=self.queue,
+            max_attempts=step["max_attempts"],
+            dead_letter=False,
+            on_unknown_urn=step.get("on_unknown_urn", "fail"),
+        )
+        if step["trigger"] == "handler_fails":
+            def always_fails(data: Any, meta: Any) -> None:
+                raise RuntimeError("handler failure")
+
+            app.register(EnvelopeCodec.urn(EnvelopeCodec.decode_lenient(message.body)), always_fails)
+        else:
+            _ensure(step["trigger"] == "unknown_urn", f"unknown terminal trigger {step['trigger']!r}")
+        records: List[logging.LogRecord] = []
+
+        class _Collector(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        root = logging.getLogger("babelqueue")
+        collector = _Collector(level=logging.WARNING)
+        previous = root.level
+        root.addHandler(collector)
+        root.setLevel(logging.WARNING)
+        try:
+            app.dispatch(message)
+        finally:
+            root.removeHandler(collector)
+            root.setLevel(previous)
+        return records
+
     # -- expectations
+    def check_logged(self, expected: Mapping[str, Any], records: Optional[List[logging.LogRecord]]) -> None:
+        """``expect.logged`` (1.13.0): EXACTLY ONE warning record; its ``reason`` is the structured field
+        or the ``reason=<value>`` substring; it names the body's ``meta.id``, ``trace_id`` and the queue."""
+        _ensure(records is not None, "logged expected but the step captured nothing")
+        assert records is not None
+        _ensure(len(records) == 1, f"want exactly one warning record, got {[r.getMessage() for r in records]!r}")
+        record = records[0]
+        text = record.getMessage()
+        reason = getattr(record, "reason", None)
+        _ensure(
+            reason == expected["reason"] or f"reason={expected['reason']}" in text,
+            f"reason: {text!r} does not carry {expected['reason']!r}",
+        )
+        state = self.case["state"]
+        member = (state.get("processing") or state.get("ready") or [None])[0]
+        body = json.loads(member if member is not None else self.case["steps"][0]["reservation"]["raw"])
+        for name, wanted in (("meta.id", body["meta"]["id"]), ("trace_id", body["trace_id"]), ("queue", self.queue)):
+            _ensure(wanted in text, f"the record does not name the {name} {wanted!r}: {text!r}")
+
     def check(self, expect: Mapping[str, Any], observed: Mapping[str, Any]) -> None:
         message: Optional[ReceivedMessage] = observed.get("message")
         if "outcome" in expect:
@@ -1006,6 +1066,8 @@ class _LayoutScenario:
             assert message is not None
             reported = json.loads(message.handle)["attempts"]
             _ensure(reported == expect["reported_attempts"], f"attempts: {reported!r} != {expect['reported_attempts']!r}")
+        if "logged" in expect:
+            self.check_logged(expect["logged"], observed.get("logged"))
         if "ready" in expect:
             actual_ready = list(self.client.lrange(self.ready_key, 0, -1))
             _ensure(actual_ready == expect["ready"], f"ready: {actual_ready!r} != {expect['ready']!r}")
@@ -1693,8 +1755,8 @@ class JobTypeConformanceTest(unittest.TestCase):
 
 
 class RunnerCaseIdTest(unittest.TestCase):
-    #: ``section -> number of case ids`` of the vendored conformance 1.12.0 manifest.
-    EXPECTED_COUNTS = {"identity_verdict": 97, "pulsar_exhaustion": 29, "trim": 35, "job_type": 11, "traceparent": 20, "delay": 9, "backoff": 29, "redis_layout": 68, "redis_delay": 8, "retry_backoff": 18, "kafka_poison": 92, "poison_dlq": 43, "idempotency": 7, "redis": 1, "rabbitmq": 1, "version_gate_pulsar": 17, "version_gate_artemis": 17, "version_gate_sqs": 17, "version_gate_asb": 17, "span-shape": 37, "trace-id": 43, "metrics": 29}
+    #: ``section -> number of case ids`` of the vendored conformance 1.13.0 manifest.
+    EXPECTED_COUNTS = {"identity_verdict": 127, "pulsar_exhaustion": 29, "trim": 35, "job_type": 11, "traceparent": 20, "delay": 9, "backoff": 29, "redis_layout": 74, "redis_delay": 8, "retry_backoff": 18, "kafka_poison": 92, "poison_dlq": 43, "idempotency": 7, "redis": 1, "rabbitmq": 1, "version_gate_pulsar": 17, "version_gate_artemis": 17, "version_gate_sqs": 17, "version_gate_asb": 17, "span-shape": 37, "trace-id": 43, "metrics": 29}
 
     def test_case_id_counts_match_the_manifest(self) -> None:
         for section, count in self.EXPECTED_COUNTS.items():

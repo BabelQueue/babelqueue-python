@@ -409,8 +409,11 @@ class AppTest(unittest.TestCase):
         app = BabelQueue("memory://", queue="orders", max_attempts=5)
         with self.assertLogs("babelqueue.app", level="WARNING") as logs:
             app.dispatch(ReceivedMessage(body=body, queue="orders", route_urn=route))
-        self.assertIn("Dropping", logs.output[0])
-        self.assertIn("orders", logs.output[0])
+        self.assertEqual(1, len(logs.output))
+        self.assertIn("Terminal drop: reason=dead_letter_disabled", logs.output[0])
+        self.assertIn("queue=orders", logs.output[0])
+        self.assertIn("meta_id=" + json.loads(body)["meta"]["id"], logs.output[0])
+        self.assertIn("trace_id=" + json.loads(body)["trace_id"], logs.output[0])
 
     def test_unknown_urn_release_still_releases_verbatim(self) -> None:
         body = EnvelopeCodec.encode(EnvelopeCodec.make("urn:babel:orders:nope", {}, queue="orders"))
@@ -523,13 +526,23 @@ class NativeSettleTest(unittest.TestCase):
         app.dispatch(ReceivedMessage(body=self.RAW, queue="orders", route_urn=self.GATE))
         self.assertEqual((0, 1), (len(transport.natives), transport.acks))
 
-        for kwargs in ({"dead_letter": True}, {"on_unknown_urn": UnknownUrnStrategy.DEAD_LETTER}):
+        for kwargs in ({"dead_letter": True}, {"dead_letter": True, "on_unknown_urn": UnknownUrnStrategy.DEAD_LETTER}):
             with self.subTest(**kwargs):
                 transport = _NativeTransport()
                 app = self._app(transport, **kwargs)
                 app.dispatch(ReceivedMessage(body=self.RAW, queue="orders", route_urn=self.GATE))
                 self.assertEqual((0, 1), (len(transport.natives), transport.acks))
                 self.assertEqual(self.RAW, transport._queues["orders.dlq"][0])  # noqa: SLF001
+
+    def test_the_dead_letter_strategy_with_dead_lettering_off_is_native_and_writes_nothing(self) -> None:
+        # ADR-0044 decision 4: the version gate follows the rule, nothing is ever written with the DLQ off.
+        transport = _NativeTransport()
+        app = self._app(transport, on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+        with self.assertLogs("babelqueue.app", level="WARNING"):
+            app.dispatch(ReceivedMessage(body=self.RAW, queue="orders", route_urn=self.GATE))
+        self.assertEqual(["unsupported schema version"], transport.natives)
+        self.assertEqual(0, transport.acks)
+        self.assertEqual(0, transport.size("orders.dlq"))
 
     def test_a_transport_without_the_capability_still_acks_and_drops_a_gated_delivery(self) -> None:
         transport = _AckRecordingTransport()
@@ -558,7 +571,7 @@ class NativeSettleTest(unittest.TestCase):
             app.dispatch(ReceivedMessage(body="not json", queue="orders"))
         self.assertEqual((0, 1), (len(transport.natives), transport.acks))
 
-        for kwargs in ({"dead_letter": True}, {"on_unknown_urn": UnknownUrnStrategy.DEAD_LETTER}):
+        for kwargs in ({"dead_letter": True}, {"dead_letter": True, "on_unknown_urn": UnknownUrnStrategy.DEAD_LETTER}):
             with self.subTest(**kwargs):
                 transport = _NativeTransport()
                 app = self._app(transport, **kwargs)
@@ -566,6 +579,14 @@ class NativeSettleTest(unittest.TestCase):
                 self.assertEqual((0, 1), (len(transport.natives), transport.acks))
                 self.assertEqual(1, transport.size("orders.dlq"))
                 self.assertEqual("poison", json.loads(transport._queues["orders.dlq"][0])["dead_letter"]["reason"])  # noqa: SLF001
+
+        # The ``dead_letter`` strategy with dead-lettering off writes nothing and is settled natively.
+        transport = _NativeTransport()
+        app = self._app(transport, on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+        with self.assertLogs("babelqueue.app", level="WARNING"):
+            app.dispatch(ReceivedMessage(body="not json", queue="orders"))
+        self.assertEqual((1, 0), (len(transport.natives), transport.acks))
+        self.assertEqual(0, transport.size("orders.dlq"))
 
     def test_a_transport_without_the_capability_keeps_the_bounded_poison_retry(self) -> None:
         transport = _AckRecordingTransport()

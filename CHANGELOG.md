@@ -9,6 +9,49 @@ The envelope wire format is versioned separately by `meta.schema_version`
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-05
+
+Two spec gaps closed (ADR-0044, ADR-0045) and conformance **1.13.0** vendored. The envelope stays at `schema_version: 1`
+and nothing on the wire changes. A MINOR because it changes what a body with a lone surrogate reaches and what the
+`dead_letter` strategy does with the DLQ off.
+
+### Changed
+- **A lone surrogate in a JSON string makes the body poison (ADR-0045, RFC 7493 section 2.1).** A UTF-16 surrogate escape
+  that is not part of a valid pair (`"\ud800"`, `"\udc00"`, a high one followed by anything but a low one), in any string
+  (a member name or a value, at any depth, a repeated member that the parser would drop included) is poison on every
+  transport: `EnvelopeCodec.poison_cause` returns a cause, `decode` / `decode_lenient` return `{}`, and the runtime
+  dead-letters the original body as the ADR-0035 wrapper (or takes the DLQ-off paths below). `parse_envelope` (the raw
+  projection) returns `{}` for such a body too, so the SQS / Pulsar `attempts` reconcile leaves it byte for byte and the
+  DLQ record keeps the original. It used to be accepted and
+  then crash the re-encode with `UnicodeEncodeError`. Valid pairs, an escaped backslash (`"\\ud800"`) and the boundary
+  code units `\ud7ff` / `\ue000` are unaffected. A byte that is not valid UTF-8 keeps its own rule (`surrogateescape`).
+- **`dead_letter: off` never writes a DLQ record, the `dead_letter` strategy included (ADR-0044 decision 4).**
+  `on_unknown_urn=DEAD_LETTER` with `dead_letter` off used to write the record anyway; now an unknown URN, a poison body
+  and a version-gated delivery under it are a logged terminal drop (`reason=dead_letter_disabled`), except on SQS and
+  Azure Service Bus, which settle a poison or version-gated delivery natively as before (nothing written, not a drop).
+  An operator who relied on the write must turn `dead_letter=True` on. The raw version-gate forward to `<queue>.dlq`
+  with `dead_letter` off ends as well (ADR-0044 decision 4).
+- **Every terminal drop writes exactly one warning with the ADR-0044 fields.** An exhausted handler failure
+  (`reason=exhausted`), an unknown URN under `fail` that used up its attempts (`reason=unknown_urn`), and the drops above
+  (`reason=dead_letter_disabled`; the Kafka tierless degrade-to-delete included) log
+  `Terminal drop: reason=... meta_id=... trace_id=... queue=... attempts=...` on `babelqueue.app`, and carry the same five
+  names as `extra` fields on the record (`meta_id` / `trace_id` empty when the body is not an envelope, `attempts` empty
+  when unknown). An explicit `on_unknown_urn=delete` and the `release` loop are not terminal drops. The retry bound is
+  unchanged (`max_attempts`).
+- Vendored conformance bumped to **1.13.0** (`tests/conformance/`, CI and release pins; `fetch.sh` is unchanged, so
+  `BQ_FETCH_SH_SHA256` stays). `identity_verdict` 97 -> 127 cases, `redis_layout` 68 -> 74 (`dlq_disabled`,
+  `legacy_dlq_disabled`); the `pulsar_exhaustion` and `version_gate_*` DLQ-off `dead_letter` rows now expect a drop.
+
+### Added
+- `babelqueue.codec.has_lone_surrogate(text)`: the string-aware scan behind the verdict.
+- The `redis_layout` runner implements the `terminal` op and `expect.logged` (it drives `BabelQueue.dispatch` with
+  dead-lettering off and asserts exactly one warning with the expected `reason`, the `meta.id`, the `trace_id` and the
+  queue). Test-only.
+
+### Not changed
+- Encoding a body that holds a lone surrogate (ADR-0045 decision 4 is a SHOULD, not locked by conformance): Python
+  already fails when such text is turned into bytes, and `encode` is untouched.
+
 ## [1.27.0] - 2026-12-05
 
 Aligns the consumer with error-handling.md section 7 / message-envelope.md section 8 rule 2 (the Rust and Go

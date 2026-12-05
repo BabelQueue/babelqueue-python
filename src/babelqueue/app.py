@@ -27,13 +27,14 @@ that finishes right as the deadline fires may still see its message released and
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import random
 import signal
 import threading
 from dataclasses import replace
 from types import FrameType
-from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Dict, Mapping, NamedTuple, Optional, Tuple
 
 from . import dead_letter
 from .codec import EnvelopeCodec, has_forbidden_keys, parse_envelope
@@ -101,6 +102,21 @@ class _ShutdownDeadline(BaseException):
     """Raised inside a running handler when ``shutdown_timeout`` elapses during a graceful
     shutdown, so the loop can release the in-flight message instead of waiting forever.
     A ``BaseException`` so the dispatch-level ``except Exception`` does not swallow it."""
+
+
+class _PoisonRetryError(UnknownUrnError):
+    """The failure a poison body takes down the bounded FAIL path with. It is an
+    :class:`~babelqueue.exceptions.UnknownUrnError` (the existing dead-letter ``reason`` of such a
+    retry does not change), but a poison body that runs out its attempts with no DLQ is an
+    ``exhausted`` terminal drop, not an ``unknown_urn`` one (ADR-0044 decision 2)."""
+
+
+def _log_text(value: Any) -> str:
+    """``value`` as a log-safe string: only strings are reported, and a lone surrogate (a body the
+    runtime already judged poison) is escaped so a handler's ``encode`` never raises on it."""
+    if not isinstance(value, str):
+        return ""
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 class PublishResult(NamedTuple):
@@ -642,6 +658,55 @@ class BabelQueue:
                 exc_info=True,
             )
 
+    def _terminal_drop(
+        self,
+        received: ReceivedMessage,
+        reason: str,
+        envelope: Optional[Mapping[str, Any]] = None,
+        attempts: Optional[int] = None,
+        detail: str = "",
+    ) -> None:
+        """End a message the SDK itself finishes without handling it or keeping it anywhere (the DLQ
+        is off or has no target): write the one warning of ADR-0044 decision 2, then acknowledge it.
+
+        ``reason`` is ``exhausted`` | ``unknown_urn`` | ``dead_letter_disabled``. The record carries
+        ``reason``, ``meta_id``, ``trace_id``, ``queue`` and ``attempts`` both as ``key=value`` pairs in
+        the message and as ``extra`` fields; ``meta_id`` / ``trace_id`` come from ``envelope`` or else
+        from the delivered body (empty when it is not an envelope) and ``attempts`` is left empty when
+        it is not known. An explicit ``on_unknown_urn=delete`` does not come through here."""
+        meta_id, trace_id = self._drop_identity(received, envelope)
+        attempts_text = "" if attempts is None else str(attempts)
+        queue = _log_text(received.queue)
+        logger.warning(
+            "Terminal drop: reason=%s meta_id=%s trace_id=%s queue=%s attempts=%s%s",
+            reason, meta_id, trace_id, queue, attempts_text, (" -- " + detail) if detail else "",
+            extra={
+                "reason": reason,
+                "meta_id": meta_id,
+                "trace_id": trace_id,
+                "queue": queue,
+                "attempts": attempts_text,
+            },
+        )
+        self._ack_settled(received)
+
+    @staticmethod
+    def _drop_identity(
+        received: ReceivedMessage, envelope: Optional[Mapping[str, Any]]
+    ) -> Tuple[str, str]:
+        """``(meta.id, trace_id)`` of a dropped message: from the decoded ``envelope`` when it has them,
+        else from the delivered body when that is a JSON object; empty strings otherwise."""
+        meta_id = trace_id = ""
+        sources = [envelope] if envelope else []
+        sources.append(_read_object(received.body))
+        for source in sources:
+            meta = source.get("meta") if isinstance(source, Mapping) else None
+            if not meta_id and isinstance(meta, Mapping):
+                meta_id = _log_text(meta.get("id"))
+            if not trace_id and isinstance(source, Mapping):
+                trace_id = _log_text(source.get("trace_id"))
+        return meta_id, trace_id
+
     def _ack_settled(self, received: ReceivedMessage) -> None:
         """Acknowledge a message whose outcome is already final (handled, dead-lettered,
         re-published, dropped or deleted by the unknown-URN strategy).
@@ -854,6 +919,15 @@ class BabelQueue:
                 self._leave_republish_unsettled(received, release_exc)
             return
         if strategy == UnknownUrnStrategy.DEAD_LETTER:
+            if not self.dead_letter_enabled:
+                # ADR-0044 decision 4: the strategy never writes a record while dead-lettering is off,
+                # whatever it used to do. It is a terminal drop, not a quiet one.
+                self._terminal_drop(
+                    received, "dead_letter_disabled", envelope, _counted_attempts(envelope),
+                    "no handler is mapped for URN [%s], on_unknown_urn=dead_letter and dead-lettering "
+                    "is off" % _log_text(urn),
+                )
+                return
             self._dead_letter(received, dict(envelope), "unknown_urn", None)
             return
         # FAIL (and RELEASE of a poison message) — surfaced through the retry/dead-letter path
@@ -873,27 +947,35 @@ class BabelQueue:
         if self.on_unknown_urn == UnknownUrnStrategy.DELETE:
             self._ack_settled(received)
             return
-        if self.dead_letter_enabled or self.on_unknown_urn == UnknownUrnStrategy.DEAD_LETTER:
+        if self.dead_letter_enabled:
             self._settle_version_gated(received, always=True, reason="poison")
+            return
+        # The record's own ``bq-attempts``; the counted value of a drop is that + 1 (ADR-0036 decision 8).
+        attempts = int(getattr(route, "attempts", 0) or 0)
+        if self.on_unknown_urn == UnknownUrnStrategy.DEAD_LETTER:
+            # ADR-0044 decision 4: the strategy never writes while dead-lettering is off.
+            self._terminal_drop(
+                received, "dead_letter_disabled", attempts=attempts + 1,
+                detail="a poison record, on_unknown_urn=dead_letter and dead-lettering is off",
+            )
             return
         if self._retry_tiers_unavailable():
             # broker-bindings §6.5 / ADR-0036 decision 5: no retry tier, no dead-lettering and not
             # ``delete`` degrades to ``delete``. The bounded retry of a poison record needs a tier
             # and would raise, leaving the record uncommitted with ``bq-attempts`` never advancing,
-            # so the partition would block. Commit, drop, and say so.
-            logger.warning(
-                "Dropping a poison record on queue %r (route %r): the Kafka transport has no retry "
-                "tiers and dead-lettering is off, so it can be neither retried nor dead-lettered "
-                "(broker-bindings section 6.5, degrade-to-delete). The offset was committed.",
-                received.queue, str(route),
+            # so the partition would block. Commit, drop, and say so (a terminal drop, ADR-0044).
+            self._terminal_drop(
+                received, "dead_letter_disabled", attempts=attempts + 1,
+                detail="a poison record (route %r): the Kafka transport has no retry tiers and "
+                "dead-lettering is off, so it can be neither retried nor dead-lettered "
+                "(broker-bindings section 6.5, degrade-to-delete); the offset was committed"
+                % _log_text(str(route)),
             )
-            self._ack_settled(received)
             return
-        attempts = int(getattr(route, "attempts", 0) or 0)
         self._retry_or_dead_letter(
             received,
             {"attempts": attempts},
-            UnknownUrnError("The record is poison: it carries no decodable envelope."),
+            _PoisonRetryError("The record is poison: it carries no decodable envelope."),
         )
 
     def _route_body_poison(self, received: ReceivedMessage, cause: str) -> None:
@@ -926,25 +1008,34 @@ class BabelQueue:
             self._ack_settled(received)
             return
         attempts = self._poison_attempts(received)
-        if self.dead_letter_enabled or self.on_unknown_urn == UnknownUrnStrategy.DEAD_LETTER:
+        if self.dead_letter_enabled:
             self._settle_transport_poison(received, cause, attempts)
             return
-        # DLQ off, strategy neither delete nor a writable dead_letter: a transport with a native
-        # mechanism (SQS, Azure Service Bus) settles the poison body natively on the first delivery
-        # (ADR-0037 decision 2, "Go and Python") instead of the bounded retry below.
+        # DLQ off, strategy not delete: a transport with a native mechanism (SQS, Azure Service Bus)
+        # settles the poison body natively on the first delivery (ADR-0037 decision 2, "Go and
+        # Python"), the ``dead_letter`` strategy included (ADR-0044 decision 4: nothing is written),
+        # instead of the bounded retry or the terminal drop below.
         if self._settle_native(received, "poison", "the body does not decode into a valid envelope: " + cause):
+            return
+        if self.on_unknown_urn == UnknownUrnStrategy.DEAD_LETTER:
+            # ADR-0044 decision 4: the strategy never writes while dead-lettering is off.
+            self._terminal_drop(
+                received, "dead_letter_disabled", attempts=attempts + 1,
+                detail="a poison body (%s), on_unknown_urn=dead_letter and dead-lettering is off"
+                % _log_text(cause),
+            )
             return
         self._retry_or_dead_letter(
             received,
             {"attempts": attempts},
-            UnknownUrnError("The message is poison: " + cause),
+            _PoisonRetryError("The message is poison: " + cause),
         )
 
     @staticmethod
     def _poison_attempts(received: ReceivedMessage) -> int:
         """Deliveries a poison body has already had: the larger of the transport's own count and
         the integer ``attempts`` of the body (a bare ``{"attempts": N}`` left by a retry)."""
-        body_attempts = parse_envelope(received.body).get("attempts")
+        body_attempts = _read_object(received.body).get("attempts")
         if isinstance(body_attempts, bool) or not isinstance(body_attempts, int):
             body_attempts = 0
         return max(int(received.native_attempts or 0), body_attempts, 0)
@@ -1012,26 +1103,27 @@ class BabelQueue:
         SDKs). A failed DLQ write propagates: the delivery is left unacknowledged and handed back
         (see :meth:`dispatch`), never retried.
         """
-        if always or self.dead_letter_enabled or self.on_unknown_urn == UnknownUrnStrategy.DEAD_LETTER:
+        if always or self.dead_letter_enabled:
             self._write_dead_letter(
                 received, self._dead_letter_target(received), received.body, reason=reason
             )
             return
-        # No DLQ to hold it (broker-bindings §5.7 rule 3). A transport with a native mechanism (SQS,
-        # Azure Service Bus) leaves it to that mechanism instead of dropping it (ADR-0037 decision 1).
+        # No DLQ to hold it (broker-bindings §5.7 rule 3), the ``dead_letter`` strategy included: with
+        # dead-lettering off nothing is ever written (ADR-0044 decision 4). A transport with a native
+        # mechanism (SQS, Azure Service Bus) leaves it to that mechanism instead of dropping it
+        # (ADR-0037 decision 1).
         if self._settle_native(
             received,
             "unsupported schema version",
             "the message declares a schema version this consumer does not support",
         ):
             return
-        # Any other transport: the drop is deliberate, but it must not be silent.
-        logger.warning(
-            "Dropping an undeliverable message on queue %r (route %r, %d body characters): it can "
-            "never be handled and no dead-letter queue is configured.",
-            received.queue, received.route_urn, len(received.body),
+        # Any other transport: the drop is deliberate, but it must not be silent (ADR-0044).
+        self._terminal_drop(
+            received, "dead_letter_disabled",
+            detail="an undeliverable message (route %r, %d body characters): it can never be handled "
+            "and no dead-letter queue is configured" % (_log_text(str(received.route_urn)), len(received.body)),
         )
-        self._ack_settled(received)
 
     def _retry_or_dead_letter(
         self, received: ReceivedMessage, envelope: Dict[str, Any], exc: BaseException
@@ -1051,13 +1143,18 @@ class BabelQueue:
             self._dead_letter(received, envelope, reason, exc)
             return
 
-        # Retries exhausted, no DLQ configured — drop it (ack so it leaves the queue), loudly.
-        logger.warning(
-            "Dropping a message on queue %r after %d attempts: retries are exhausted and no "
-            "dead-letter queue is configured.",
-            received.queue, attempts,
+        # Retries exhausted, no DLQ configured: a terminal drop (ack so it leaves the queue), loudly
+        # (ADR-0044). An unknown URN that used up its attempts says so; a handler failure, or a poison
+        # body on the bounded path, is "exhausted".
+        reason = (
+            "unknown_urn"
+            if isinstance(exc, UnknownUrnError) and not isinstance(exc, _PoisonRetryError)
+            else "exhausted"
         )
-        self._ack_settled(received)
+        self._terminal_drop(
+            received, reason, envelope, attempts,
+            "retries are exhausted after %d attempts and no dead-letter queue is configured" % attempts,
+        )
 
     def _dead_letter(
         self,
@@ -1090,6 +1187,24 @@ class BabelQueue:
 #: ``UNSUPPORTED_SCHEMA_ROUTE_PREFIX`` of the pulsar, sqs, asb, kafka and artemis transports (locked
 #: by a test); never reaches the wire. A delivery under it is dead-lettered directly, never retried.
 _UNSUPPORTED_SCHEMA_ROUTE_PREFIX = "babelqueue:unsupported-schema-version:"
+
+
+def _read_object(body: str) -> Dict[str, Any]:
+    """The JSON object ``body`` holds, read as-is for reporting only (a poison body's ``attempts`` and
+    identity); ``{}`` when it is not one. Unlike :func:`~babelqueue.codec.parse_envelope` it still reads
+    a body with a lone surrogate escape: that body is poison, but its counters are not lost."""
+    try:
+        decoded = json.loads(body)
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def _counted_attempts(envelope: Mapping[str, Any]) -> Optional[int]:
+    """The counted attempts of a decoded ``envelope`` (its ``attempts`` + 1, ADR-0036 decision 8), or
+    ``None`` when it carries no integer ``attempts``."""
+    value = envelope.get("attempts")
+    return value + 1 if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _without_forbidden_keys(body: str) -> str:

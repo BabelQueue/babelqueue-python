@@ -4,6 +4,7 @@ the clients are injected fakes."""
 
 from __future__ import annotations
 
+import re
 import logging
 import sys
 import types
@@ -141,9 +142,11 @@ class TierlessTest(unittest.TestCase):
                 self.assertEqual(consumer.seeks, [])  # nothing rewound
                 self.assertEqual(consumer.commits, [0, 1, 2, 3, 4, 5])  # the partition advanced
                 self.assertEqual(producer.produced, [])  # not retried, not dead-lettered
-                dropped = [m for m in logs.output if "Dropping a poison record" in m]
+                dropped = [m for m in logs.output if "reason=dead_letter_disabled" in m]
                 self.assertEqual(len(dropped), len(poison))
-                self.assertTrue(all("degrade-to-delete" in m for m in dropped))
+                self.assertEqual(len([m for m in logs.output if "Terminal drop" in m]), len(poison))  # one per drop
+                self.assertTrue(all("degrade-to-delete" in m and "queue=orders" in m for m in dropped))
+                self.assertTrue(all(re.search(r"attempts=\d", m) for m in dropped))  # the counted value, never empty
 
     def test_a_poison_record_without_tiers_is_still_dead_lettered_when_the_dlq_is_on(self):
         app, consumer, producer = self._tierless_poison([b"not json"], max_attempts=3, dead_letter=True)
