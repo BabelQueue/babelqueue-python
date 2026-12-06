@@ -48,7 +48,25 @@ and nothing on the wire changes. A MINOR because it changes what a body with a l
   `BQ_FETCH_SH_SHA256` stays). `identity_verdict` 97 -> 127 cases, `redis_layout` 68 -> 74 (`dlq_disabled`,
   `legacy_dlq_disabled`); the `pulsar_exhaustion` and `version_gate_*` DLQ-off `dead_letter` rows now expect a drop.
 
+- **Redis (legacy layout): a retry below the cap waits (ADR-0044, owner decision 2026-12-05).** With no `retry_backoff`
+  configured, a failed message used to go straight back to the end of the ready list and be re-run at once (the layout has
+  no delayed set, so `delay` was ignored). It is now held for the `retry_after` lease, or for `retry_backoff` /
+  `d(n)` when one is configured: the reservation is re-armed in place (`:processing`, a new deadline member
+  `<newToken>:<body>` at `floor(now) + ceil(delay)`) and the ordinary sweep returns it when the deadline passes. A
+  positive `delay` of `release()` / `redeliver()` now does the same. `retry_after=None` and the zset layout keep their
+  behaviour (no default wait). New `RedisTransport.default_retry_delay` (read by the runtime only when
+  `retry_backoff` is 0). `redis_transport.py` changed for this.
+
 ### Added
+- **Kafka with no retry tiers: bounded retry in place, with or without a DLQ (ADR-0044 decision 3, broker-bindings 6.5).** A valid
+  envelope's handler failure (or an unknown URN under `fail`) no longer raises into the stall loop: the record stays
+  uncommitted, is re-read in place and counted per offset in the process (at least `bq-attempts` + 1; bounded table, a
+  restart empties it); below `max_attempts` it is redelivered and nothing is written (with `dead_letter` on too: the first failure no longer
+  stalls the partition, which used to be the behaviour); at the cap it is written to `<topic>.dlq` and committed, or with
+  `dead_letter` off committed with one `Terminal drop: reason=exhausted` (`unknown_urn`) warning. A failed DLQ write leaves
+  it uncommitted. Nothing is republished to a retry topic. A delayed retry / `release` without tiers still raises. New optional transport capability
+  `babelqueue.transport.InPlaceRetrier` (`KafkaTransport.count_in_place_delivery` / `forget_in_place_delivery`); the
+  start-up warning now describes this behaviour.
 - `babelqueue.codec.has_lone_surrogate(text)`: the string-aware scan behind the verdict.
 - The `redis_layout` runner implements the `terminal` op and `expect.logged` (it drives `BabelQueue.dispatch` with
   dead-lettering off and asserts exactly one warning with the expected `reason`, the `meta.id`, the `trace_id` and the

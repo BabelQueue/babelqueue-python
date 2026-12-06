@@ -203,6 +203,22 @@ end
 return 0
 """
 
+# KEYS[1]=processing, KEYS[2]=deadlines; ARGV[1]=token, ARGV[2]=raw, ARGV[3]=body, ARGV[4]=deadline
+# score, ARGV[5]=new token. Re-arms a LIVE reservation in place (the legacy layout has no delayed
+# set): the old element and its deadline member leave, ``body`` goes to the END of :processing under
+# the new deadline member ``<newToken>:<body>`` (the section 1.7 format), and the ordinary sweep
+# returns it to the ready list once that deadline passes. Gated like _SETTLE: 1 when it re-armed,
+# 0 when it touched nothing.
+_REARM = """
+if redis.call('zrem', KEYS[2], ARGV[1] .. ':' .. ARGV[2]) == 1 then
+    redis.call('lrem', KEYS[1], 1, ARGV[2])
+    redis.call('rpush', KEYS[1], ARGV[3])
+    redis.call('zadd', KEYS[2], ARGV[4], ARGV[5] .. ':' .. ARGV[3])
+    return 1
+end
+return 0
+"""
+
 # KEYS[1]=ready, KEYS[2]=processing, KEYS[3]=deadlines; ARGV[1]=now (whole seconds), ARGV[2]=batch
 # (-1 = all). Expired members whose raw value is still in :processing go back to the END of ready
 # (bytes and attempts untouched); every expired member is removed from the deadline set, a
@@ -316,6 +332,16 @@ class RedisTransport(Transport):
             return "+inf"
         return str(self._now() + self._retry_after)
 
+    @property
+    def default_retry_delay(self) -> float:
+        """The seconds a failed message waits before its next attempt when the runtime configures no
+        backoff: on the legacy layout the ``retry_after`` lease (the wait a failed message always had
+        there before it went straight back to the ready list was none; ADR-0044 owner decision
+        2026-12-05 gives it the lease), ``0`` with ``retry_after=None`` and on the zset layout."""
+        if self._laravel_compat or self._retry_after is None:
+            return 0.0
+        return float(self._retry_after)
+
     def _available_at(self, delay: float) -> int:
         return self._now() + math.ceil(max(float(delay), 0.0))
 
@@ -386,7 +412,10 @@ class RedisTransport(Transport):
         Laravel-compatible layout: one atomic script removes the reserved member and adds ``body``
         to ``:delayed`` due at ``floor(now) + ceil(delay)`` (a negative delay is 0). Legacy layout:
         the gated settle script removes the reservation and pushes ``body`` to the END of the
-        ready list (it has no delayed set, so ``delay`` is ignored).
+        ready list; it has no delayed set, so a positive ``delay`` re-arms the reservation in place
+        instead (:data:`_REARM`): ``body`` stays in ``:processing`` under a deadline of
+        ``floor(now) + ceil(delay)`` and the ordinary sweep returns it to the ready list when that
+        deadline passes.
         """
         if self._laravel_compat:
             if message.handle is None:
@@ -397,7 +426,26 @@ class RedisTransport(Transport):
                 _wire(message.handle), _wire(body), self._available_at(delay),
             )
             return
+        if delay > 0:
+            self._rearm(message, _frame_value(body, message.headers), delay)
+            return
         self._settle(message, message.queue, _frame_value(body, message.headers))
+
+    def _rearm(self, message: ReceivedMessage, stored: str, delay: float) -> None:
+        handle = message.handle
+        if not isinstance(handle, _LegacyHandle):
+            return
+        live = self._redis.eval(
+            _REARM, 2, self._processing(message.queue), self._deadlines(message.queue),
+            _wire(handle.token), _wire(handle.raw), _wire(stored), str(self._available_at(delay)),
+            secrets.token_hex(_TOKEN_BYTES),
+        )
+        if not live:
+            logger.warning(
+                "Redis reservation on queue %r expired before it was re-armed for a delayed retry; it "
+                "was swept and may be delivered again. Nothing was touched.",
+                message.queue,
+            )
 
     def dead_letter(self, message: ReceivedMessage, queue: str, body: str) -> None:
         """:class:`~babelqueue.transport.DeadLetterWriter`: write ``body`` to ``queue`` and settle

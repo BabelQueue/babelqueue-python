@@ -50,6 +50,7 @@ from .transport import (
     DeadLetterNamer,
     DeadLetterWriter,
     HeaderPublisher,
+    InPlaceRetrier,
     NativeSettler,
     PoisonRoute,
     ReceivedMessage,
@@ -588,7 +589,16 @@ class BabelQueue:
             timer.cancel()
 
     def _retry_delay(self, attempts: int) -> float:
-        """Seconds to hold a failed message before redelivery; ``attempts`` is the new count."""
+        """Seconds to hold a failed message before redelivery; ``attempts`` is the new count.
+
+        With no backoff configured (``retry_backoff`` of 0) a transport may name its own default wait
+        through a ``default_retry_delay`` attribute: the legacy Redis layout, which has no delayed set,
+        holds a failed message for its ``retry_after`` lease instead of putting it straight back on the
+        ready list (ADR-0044, owner decision 2026-12-05)."""
+        if self.retry_backoff <= 0:
+            default = getattr(self.transport, "default_retry_delay", 0.0)
+            if isinstance(default, (int, float)) and default > 0:
+                return float(default)
         return retry_delay(
             attempts,
             self.retry_backoff,
@@ -852,25 +862,24 @@ class BabelQueue:
         self._phase = _SETTLING
 
     def _warn_if_retries_cannot_redeliver(self) -> None:
-        """Warn at start-up when a failing handler could not be retried (Kafka without tiers).
+        """Warn at start-up how a failing handler is retried on Kafka without tiers.
 
-        A tierless :class:`~babelqueue.kafka_transport.KafkaTransport` has no way to delay a
-        retry: ``redeliver`` raises. The worker logs that, leaves the record uncommitted (rewound,
-        after a pause) and keeps consuming, so the record is redelivered but never retried
-        through a tier. That only happens once a handler fails, so it is a warning (not a
-        start-up error).
+        A tierless :class:`~babelqueue.kafka_transport.KafkaTransport` has no tier to republish a
+        retry to, so the runtime redelivers the record in place (uncommitted, rewound after a
+        pause) and counts the deliveries per offset; at ``max_attempts`` it is written to the DLQ
+        and committed, or committed and dropped with a terminal-drop warning when there is no DLQ.
+        It is a warning, not a start-up error: nothing is wrong until a handler fails.
         """
-        if self._retry_tiers_unavailable() and self.max_attempts > 1:
+        if self._retries_in_place() and self.max_attempts > 1:
             logger.warning(
-                "The Kafka transport has no retry tiers but max_attempts=%d: a failing handler "
-                "cannot be retried -- the record is left uncommitted and redelivered after a "
-                "pause, so it keeps failing in place. Configure retry_tiers_ms (or set "
-                "max_attempts=1) to retry through the tiers. A poison record (a body that does "
-                "not decode, or has no identity) is different: with dead-lettering off and "
-                "on_unknown_urn not 'delete' it is committed and dropped with a logged warning "
-                "(broker-bindings section 6.5, degrade-to-delete), so it never blocks the "
-                "partition; enable dead_letter to keep it in <topic>.dlq instead.",
+                "The Kafka transport has no retry tiers: a failing handler (max_attempts=%d) is "
+                "redelivered in place -- the record stays uncommitted, is re-read after a pause and "
+                "counted per offset in this process -- and once it reaches max_attempts it is %s. "
+                "Configure retry_tiers_ms to retry through the tiers instead.",
                 self.max_attempts,
+                "written to the dead-letter topic and committed" if self.dead_letter_enabled
+                else "committed and dropped with a terminal-drop warning (reason=exhausted); "
+                "enable dead_letter to keep it in <topic>.dlq",
             )
 
     def _route_unknown(self, urn: str, received: ReceivedMessage, envelope: Mapping[str, Any]) -> None:
@@ -1040,6 +1049,13 @@ class BabelQueue:
             body_attempts = 0
         return max(int(received.native_attempts or 0), body_attempts, 0)
 
+    def _retries_in_place(self) -> bool:
+        """Whether a failed delivery is retried in place and counted in this process: a transport with no
+        tier to retry through (Kafka without ``retry_tiers_ms``) that can count deliveries. It does not
+        matter whether dead-lettering is on: the DLQ only decides how the bound ends (a DLQ write, or a
+        logged terminal drop), never whether the first failure is written or stalls the partition."""
+        return self._retry_tiers_unavailable() and isinstance(self.transport, InPlaceRetrier)
+
     def _retry_tiers_unavailable(self) -> bool:
         """Whether the transport is a Kafka transport with no retry tiers configured."""
         tiers = getattr(self.transport, "retry_tiers_ms", None)
@@ -1131,7 +1147,25 @@ class BabelQueue:
         attempts = int(envelope.get("attempts", 0)) + 1
         envelope["attempts"] = attempts
 
-        if attempts < self.max_attempts:
+        if self._retries_in_place():
+            # Kafka with no retry tiers (broker-bindings 6.5 "No tiers: bounded retry in place", ADR-0044
+            # decision 3): there is nowhere to republish to, and raising would stall the partition
+            # for ever. Redeliver the record in place and count the deliveries in this process; at the
+            # handler-failure cap write it to the DLQ and commit it, or with no DLQ commit it and write
+            # the ``exhausted`` / ``unknown_urn`` drop warning. The first failure writes nothing.
+            transport = self.transport
+            assert isinstance(transport, InPlaceRetrier)
+            attempts = max(attempts, transport.count_in_place_delivery(received))
+            envelope["attempts"] = attempts  # the DLQ record reports the in-place count too
+            if attempts < self.max_attempts:
+                logger.info(
+                    "Redelivering a failed message in place on queue %r (delivery %d of %d): the Kafka "
+                    "transport has no retry tiers.",
+                    received.queue, attempts, self.max_attempts,
+                )
+                self._rewind_unsettled(received)
+                return
+        elif attempts < self.max_attempts:
             try:
                 self._release(received, EnvelopeCodec.encode(envelope), self._retry_delay(attempts))
             except Exception as release_exc:  # noqa: BLE001 - a failed release must not stop the worker
@@ -1140,7 +1174,8 @@ class BabelQueue:
 
         if self.dead_letter_enabled:
             reason = "unknown_urn" if isinstance(exc, UnknownUrnError) else "failed"
-            self._dead_letter(received, envelope, reason, exc)
+            self._dead_letter(received, envelope, reason, exc)  # a failed write raises: the count stays
+            self._forget_in_place(received)
             return
 
         # Retries exhausted, no DLQ configured: a terminal drop (ack so it leaves the queue), loudly
@@ -1164,6 +1199,12 @@ class BabelQueue:
             received, reason, envelope, attempts,
             "retries are exhausted after %d attempts and no dead-letter queue is configured" % attempts,
         )
+        self._forget_in_place(received)
+
+    def _forget_in_place(self, received: ReceivedMessage) -> None:
+        """Drop the in-place delivery count of a record that was settled for good (a no-op elsewhere)."""
+        if isinstance(self.transport, InPlaceRetrier):
+            self.transport.forget_in_place_delivery(received)
 
     def _leave_to_broker(self, received: ReceivedMessage, reason: str, description: str) -> bool:
         """Hand an exhausted delivery back to a broker that owns the terminal decision, and report whether

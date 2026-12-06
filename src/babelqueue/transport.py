@@ -285,6 +285,27 @@ class Abandoner(Protocol):
 
 
 @runtime_checkable
+class InPlaceRetrier(Protocol):
+    """Optional :class:`Transport` capability: count how many times this process has been handed the
+    same record, for a transport whose retry is "redeliver the record in place" (Kafka with no retry
+    tiers; broker-bindings.md section 6.5 "No tiers: bounded retry in place", ADR-0044 decision 3).
+
+    The runtime uses it when the transport has no tier to retry through, with or without a DLQ: it
+    counts the failed delivery, rewinds below the handler-failure cap and, at the cap, writes the DLQ
+    record and commits, or (no DLQ) commits and writes the ``exhausted`` terminal-drop warning. The
+    count is process-local and bounded; one that restarts empty with the process conforms."""
+
+    def count_in_place_delivery(self, message: ReceivedMessage) -> int:
+        """Record one more (failed) delivery of ``message``'s record and return how many this process has
+        had of it, this one included."""
+        ...
+
+    def forget_in_place_delivery(self, message: ReceivedMessage) -> None:
+        """Drop the count of ``message``'s record (it was settled for good)."""
+        ...
+
+
+@runtime_checkable
 class NativeSettler(Protocol):
     """Optional :class:`Transport` capability: leave a delivery the runtime can neither process nor
     safely drop to the broker's own mechanism, without acknowledging or deleting it and without

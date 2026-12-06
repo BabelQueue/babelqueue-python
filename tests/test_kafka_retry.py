@@ -5,6 +5,7 @@ the clients are injected fakes."""
 from __future__ import annotations
 
 import re
+import json
 import logging
 import sys
 import types
@@ -12,6 +13,7 @@ import unittest
 from unittest import mock
 
 from babelqueue import BabelQueue, BabelQueueError, EnvelopeCodec
+from babelqueue.transport import ReceivedMessage
 from babelqueue.kafka_retry import RetryReinjector, reinject_headers, target_time
 from babelqueue.kafka_transport import DEFAULT_RETRY_TIERS_MS, KafkaDeliveryError, KafkaTransport, retry_topic
 
@@ -89,16 +91,15 @@ class TierlessTest(unittest.TestCase):
         self.assertIn("max_attempts=3", text)
         self.assertIn("uncommitted", text)
         self.assertIn("redelivered", text)
+        self.assertIn("reason=exhausted", text)
         self.assertIn("retry_tiers_ms", text)
         self.assertNotIn("stop this worker", text)
 
-    def test_a_failing_handler_without_tiers_does_not_stop_the_worker_and_is_not_committed(self):
-        # Faz 14 / Go parity (leaveRepublishUnsettled): the transport still raises, but the runtime
-        # logs it, leaves the record unsettled (rewind, no commit) and keeps the consume loop alive.
-        consumer = OffsetConsumer([OffsetMessage(body().encode("utf-8"), [], offset=0)])
+    def _failing_app(self, records, **app_kwargs):
+        consumer = OffsetConsumer(records)
         producer = ReportingProducer()
-        kafka = KafkaTransport(producer=producer, consumer_factory=lambda _q: consumer)
-        app = BabelQueue(transport=kafka, queue="orders", max_attempts=3)
+        kafka = KafkaTransport(producer=producer, consumer_factory=lambda _q: consumer)  # no tiers
+        app = BabelQueue(transport=kafka, queue="orders", **app_kwargs)
         app._rewind_pause = 0.0  # noqa: SLF001
         calls: list = []
 
@@ -107,13 +108,125 @@ class TierlessTest(unittest.TestCase):
             calls.append(data)
             raise RuntimeError("handler failed")
 
-        with self.assertLogs("babelqueue.app", level="ERROR") as logs:
-            app.consume(max_messages=1, handle_signals=False)  # must not raise
+        return app, consumer, producer, calls
+
+    def test_a_failing_handler_without_tiers_is_redelivered_in_place_and_does_not_stop_the_worker(self):
+        # broker-bindings 6.5 "No tiers and no DLQ" (ADR-0044 decision 3): the first delivery neither
+        # raises nor commits; the record is rewound (re-read in place) and nothing is republished.
+        app, consumer, producer, calls = self._failing_app(
+            [OffsetMessage(body().encode("utf-8"), [], offset=0)], max_attempts=3
+        )
+        app.consume(max_messages=1, handle_signals=False)  # must not raise
         self.assertEqual(len(calls), 1)
         self.assertEqual(consumer.commits, [])
         self.assertEqual(consumer.seeks, [("orders", 0, 0)])
         self.assertEqual(producer.produced, [])
-        self.assertTrue(any("NOT acknowledged" in m for m in logs.output))
+
+    def test_the_in_place_retry_is_bounded_then_committed_with_one_exhausted_warning(self):
+        records = [OffsetMessage(body().encode("utf-8"), [], offset=0), OffsetMessage(body().encode("utf-8"), [], offset=1)]
+        app, consumer, producer, calls = self._failing_app(records, max_attempts=3)
+        with self.assertLogs("babelqueue.app", level="WARNING") as logs:
+            app.consume(max_messages=6, handle_signals=False)
+        self.assertEqual(len(calls), 6)  # 3 deliveries of each record, then the partition advanced
+        self.assertEqual(consumer.commits, [0, 1])
+        self.assertEqual(consumer.seeks, [("orders", 0, 0), ("orders", 0, 0), ("orders", 0, 1), ("orders", 0, 1)])
+        self.assertEqual(producer.produced, [])  # nothing republished, nothing dead-lettered
+        drops = [m for m in logs.output if "Terminal drop" in m]
+        self.assertEqual(len(drops), 2)  # one warning per dropped record
+        self.assertTrue(all("reason=exhausted" in m and "queue=orders" in m and "attempts=3" in m for m in drops))
+        self.assertEqual(len([m for m in logs.output if "NOT acknowledged" in m]), 0)  # no raise, no stall
+
+    def test_the_in_place_count_is_at_least_the_attempts_the_record_carries_plus_one(self):
+        record = OffsetMessage(body().encode("utf-8"), [("bq-attempts", b"2")], offset=0)
+        app, consumer, producer, calls = self._failing_app([record], max_attempts=3)
+        with self.assertLogs("babelqueue.app", level="WARNING") as logs:
+            app.consume(max_messages=1, handle_signals=False)
+        self.assertEqual(len(calls), 1)  # bq-attempts 2 + this delivery = 3 = the cap: dropped at once
+        self.assertEqual(consumer.commits, [0])
+        self.assertEqual(consumer.seeks, [])
+        self.assertTrue(any("reason=exhausted" in m for m in logs.output))
+
+    def test_an_unknown_urn_under_fail_without_tiers_is_bounded_too(self):
+        record = OffsetMessage(body().encode("utf-8").replace(URN.encode(), b"urn:other"), [], offset=0)
+        app, consumer, producer, calls = self._failing_app([record], max_attempts=3)
+        with self.assertLogs("babelqueue.app", level="WARNING") as logs:
+            app.consume(max_messages=3, handle_signals=False)
+        self.assertEqual(consumer.commits, [0])
+        self.assertEqual(producer.produced, [])
+        (drop,) = [m for m in logs.output if "Terminal drop" in m]
+        self.assertIn("reason=unknown_urn", drop)
+
+    def test_with_a_dlq_the_first_tierless_failure_writes_nothing_and_does_not_stall(self):
+        # ADR-0044 decision 3 (owner decision 2026-12-05): a DLQ does not change the retry, only how it
+        # ends. The first failure neither writes the DLQ nor raises into the stall loop.
+        app, consumer, producer, calls = self._failing_app(
+            [OffsetMessage(body().encode("utf-8"), [], offset=0)], max_attempts=3, dead_letter=True
+        )
+        app.consume(max_messages=1, handle_signals=False)  # must not raise
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(consumer.commits, [])
+        self.assertEqual(consumer.seeks, [("orders", 0, 0)])  # re-read in place
+        self.assertEqual(producer.produced, [])  # not dead-lettered yet
+
+    def test_with_a_dlq_the_bound_ends_in_the_dlq_and_a_commit(self):
+        records = [OffsetMessage(body().encode("utf-8"), [], offset=0), OffsetMessage(body().encode("utf-8"), [], offset=1)]
+        app, consumer, producer, calls = self._failing_app(records, max_attempts=3, dead_letter=True)
+        with self.assertLogs("babelqueue.app", level="DEBUG") as logs:
+            app.consume(max_messages=6, handle_signals=False)
+        self.assertEqual(len(calls), 6)  # 3 deliveries of each record
+        self.assertEqual(consumer.commits, [0, 1])  # the partition advanced after each DLQ write
+        self.assertEqual([m["topic"] for m in producer.produced], ["orders.dlq", "orders.dlq"])
+        block = json.loads(producer.produced[0]["value"].decode("utf-8"))["dead_letter"]
+        self.assertEqual(block["reason"], "failed")
+        self.assertEqual(block["attempts"], 3)
+        self.assertEqual([m for m in logs.output if "Terminal drop" in m], [])  # a DLQ write is not a drop
+
+    def test_with_a_dlq_the_in_place_count_starts_from_the_attempts_the_record_carries(self):
+        record = OffsetMessage(body().encode("utf-8"), [("bq-attempts", b"2")], offset=0)
+        app, consumer, producer, calls = self._failing_app([record], max_attempts=3, dead_letter=True)
+        app.consume(max_messages=1, handle_signals=False)
+        self.assertEqual(len(calls), 1)  # bq-attempts 2 + this delivery = 3 = the cap
+        self.assertEqual([m["topic"] for m in producer.produced], ["orders.dlq"])
+        self.assertEqual(consumer.commits, [0])
+
+    def test_with_a_dlq_an_unknown_urn_under_fail_is_bounded_then_dead_lettered(self):
+        record = OffsetMessage(body().encode("utf-8").replace(URN.encode(), b"urn:other"), [], offset=0)
+        app, consumer, producer, calls = self._failing_app([record], max_attempts=3, dead_letter=True)
+        app.consume(max_messages=3, handle_signals=False)
+        self.assertEqual(consumer.commits, [0])
+        (written,) = producer.produced
+        self.assertEqual(written["topic"], "orders.dlq")
+        self.assertEqual(json.loads(written["value"].decode("utf-8"))["dead_letter"]["reason"], "unknown_urn")
+
+    def test_a_failed_dlq_write_at_the_cap_does_not_commit_and_keeps_the_count(self):
+        record = OffsetMessage(body().encode("utf-8"), [("bq-attempts", b"2")], offset=0)
+        consumer = OffsetConsumer([record])
+        producer = ReportingProducer(outcomes=["error"])
+        kafka = KafkaTransport(producer=producer, consumer_factory=lambda _q: consumer)
+        app = BabelQueue(transport=kafka, queue="orders", max_attempts=3, dead_letter=True)
+        app._rewind_pause = 0.0  # noqa: SLF001
+
+        @app.handler(URN)
+        def _boom(data, meta):
+            raise RuntimeError("handler failed")
+
+        try:
+            with self.assertLogs("babelqueue.app", level="ERROR"):
+                app.consume(max_messages=1, handle_signals=False)
+        except KafkaDeliveryError:
+            pass  # the failed write may surface; either way the record is not committed
+        self.assertEqual(consumer.commits, [])
+        self.assertEqual(len(kafka._in_place_deliveries), 1)  # noqa: SLF001 - still counted
+
+    def test_the_in_place_counter_is_bounded(self):
+        from babelqueue import kafka_transport
+
+        kafka = KafkaTransport(producer=FakeProducer(), consumer_factory=lambda _q: FakeConsumer())
+        for offset in range(kafka_transport.IN_PLACE_COUNTER_LIMIT + 10):
+            kafka.count_in_place_delivery(ReceivedMessage(body="", queue="orders", handle=OffsetMessage(b"", [], offset=offset)))
+        self.assertEqual(len(kafka._in_place_deliveries), kafka_transport.IN_PLACE_COUNTER_LIMIT)  # noqa: SLF001
+        newest = ReceivedMessage(body="", queue="orders", handle=OffsetMessage(b"", [], offset=kafka_transport.IN_PLACE_COUNTER_LIMIT + 9))
+        self.assertEqual(kafka.count_in_place_delivery(newest), 2)  # the recent offsets are remembered
 
     def _tierless_poison(self, bodies, **app_kwargs):
         records = [OffsetMessage(raw, [], offset=i) for i, raw in enumerate(bodies)]

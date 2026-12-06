@@ -272,12 +272,21 @@ value and key byte for byte back to its work topic once the tier delay has elaps
 `bq-delay` / `bq-original-topic` are dropped) and commits only after the broker confirmed the
 write, so delivery stays at-least-once. It holds every record it has accepted per partition (oldest
 first, a record never overtakes the one before it) and a failed write rewinds the partition to the
-failed record. Without `retry_tiers_ms`, `publish_delayed` and a retry
-raise `BabelQueueError` and nothing is produced. The worker does not stop on that error: it logs
-it, leaves the record uncommitted (the consumer seeks back to it and the loop pauses briefly, so
-the record is redelivered and never lost) and keeps consuming. A worker started without tiers
-while `max_attempts` is above 1 logs a warning at start-up: a failing handler cannot be retried
-(the record keeps failing in place) until tiers are configured. The re-inject delay is measured from the record
+failed record. Without `retry_tiers_ms`, `publish_delayed` and a delayed retry
+(`release`) raise `BabelQueueError` and nothing is produced. The worker does
+not stop on that error: it logs it, leaves the record uncommitted (the consumer seeks back to it and the loop
+pauses briefly, so the record is redelivered and never lost) and keeps consuming.
+
+**No tiers: bounded retry in place, with or without a DLQ** (ADR-0044 decision 3, broker-bindings 6.5). With no
+`retry_tiers_ms`, a failing handler (or an unknown URN under `fail`) neither raises
+nor stalls the partition: the record is left uncommitted, re-read after the same short pause and counted
+**per offset in this process** (the count is at least the record's `bq-attempts` + 1; the table is
+bounded and a restart empties it). Below `max_attempts` it is redelivered and **nothing is written** (the first failure
+never reaches the DLQ and never stalls the partition); at `max_attempts` it is written to `<topic>.dlq` (reason `failed` /
+`unknown_urn`, `attempts` = the in-place count) and the offset is committed, or, with `dead_letter` off, committed with one
+`Terminal drop: reason=exhausted` (or `unknown_urn`) warning. A failed DLQ write leaves it uncommitted. Nothing is republished
+to a retry topic, so `bq-attempts` does not change. A worker started this way while `max_attempts` is above 1 logs a
+start-up warning saying so. The re-inject delay is measured from the record
 timestamp: set `message.timestamp.type=LogAppendTime` on the `.retry.<n>` topics so that
 timestamp is the broker's, not a producer clock's.
 
@@ -292,7 +301,7 @@ is confirmed; a failed write leaves it uncommitted and rewound. With the DLQ off
 `max_attempts` and then drops it. **Without retry tiers** that bounded retry has no tier to use, so
 (with the DLQ off and `on_unknown_urn` not `DELETE`) the poison record is committed, dropped and logged
 instead of blocking the partition (section 6.5 degrade-to-delete, ADR-0036 decision 5); enable
-`dead_letter` to keep it in `<topic>.dlq`. A failing handler without tiers still cannot be retried, as above.
+`dead_letter` to keep it in `<topic>.dlq`. A failing handler without tiers is retried in place and bounded, as above.
 
 ### Poison messages on every other transport
 
@@ -329,7 +338,9 @@ reservations back to the end of the list, so a `kill -9` no longer strands a mes
 `:processing`; a late ack of a swept reservation touches nothing of the newer one. `retry_after`
 (default **90** seconds; `None` / `?retry_after=null` disables recovery) sets that deadline, and
 `migration_batch_size` (`-1` = all, otherwise `>= 1`) bounds how many due members one sweep or
-migration moves. To consume a **shared** Laravel BabelQueue Redis queue instead, enable
+migration moves. A retry of a failed handler is **held** for that lease (or for `retry_backoff` when you set one) instead of
+being re-run at once: the reservation is re-armed in place and the sweep returns it when the deadline passes (ADR-0044);
+with `retry_after=None` it goes straight back to the ready list. To consume a **shared** Laravel BabelQueue Redis queue instead, enable
 Laravel-compatible mode:
 
 ```python
