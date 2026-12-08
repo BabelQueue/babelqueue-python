@@ -37,6 +37,7 @@ from .transport import (
     DeadLetterWriter,
     HeaderPublisher,
     InMemoryTransport,
+    InPlaceRetrier,
     NativeSettler,
     ReceivedMessage,
     Redeliverer,
@@ -47,7 +48,7 @@ from .transport import (
     Transport,
 )
 
-__version__ = "1.27.0"
+__version__ = "1.28.0"
 
 __all__ = [
     "BabelQueue",
@@ -65,6 +66,7 @@ __all__ = [
     "DeadLetterNamer",
     "DeadLetterWriter",
     "HeaderPublisher",
+    "InPlaceRetrier",
     "NativeSettler",
     "NativeDeadLetterSettler",
     "DeadLetterEvent",

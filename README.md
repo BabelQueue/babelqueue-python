@@ -139,6 +139,22 @@ app.run()                               # consume forever (Ctrl-C to stop)
 - **Retry & dead-letter:** failures are retried up to `max_attempts` (bumping the
   envelope's `attempts`); enable `dead_letter=True` to quarantine exhausted
   messages on `<queue>.dlq`. `on_unknown_urn` = `fail` | `delete` | `release` | `dead_letter`.
+- **DLQ off = terminal drop, never silent** (ADR-0044): with `dead_letter` off, a message the runtime
+  itself finishes without handling or keeping it (an exhausted handler failure, an unknown URN under
+  `fail` that used up its attempts, the `dead_letter` strategy, a poison or version-gated body that
+  would have been dead-lettered) is acknowledged and writes **exactly one warning** on the
+  `babelqueue.app` logger: `Terminal drop: reason=<exhausted|unknown_urn|dead_letter_disabled>
+  meta_id=... trace_id=... queue=... attempts=...` (the same five names are `extra` fields on the
+  record). The `dead_letter` strategy **never writes a DLQ record while `dead_letter` is off** (before
+  1.28.0 it did). `on_unknown_urn=delete` and `release` are the operator's explicit choices and are not
+  terminal drops. **SQS and Azure Service Bus are the exception, because their broker owns the
+  terminal decision** (ADR-0044 decision 5): with `dead_letter` off, an exhausted handler failure and an
+  unknown URN under `fail` that used up its attempts are **not deleted and not a terminal drop** on SQS
+  (no `DeleteMessage`; visibility expiry, then the queue's `RedrivePolicy`) and are **abandoned** on Azure
+  Service Bus (no `Complete`, no explicit `DeadLetter`; `MaxDeliveryCount` takes over); one
+  "left to the broker's native mechanism" warning is logged. Poison and version-gated bodies are left to
+  the broker there as before. `on_unknown_urn=dead_letter` with `dead_letter` off stays a terminal drop
+  on both (`DeleteMessage` / `Complete` plus the warning).
 - **Transports:** `redis://` (reliable-queue pattern; add `?laravel=1` to share a
   Redis queue with a Laravel BabelQueue worker using its reserved-set semantics —
   see below), `kafka://` (opt-in retry tiers, see below), `amqp://` (RabbitMQ via `pika`, with the contract AMQP properties)
@@ -158,13 +174,14 @@ untrimmed; Azure Service Bus and Artemis also accept the integer `1`). A message
 anything else is not decoded: it reaches the runtime on the reserved route
 `babelqueue:unsupported-schema-version:<v>` (the version percent-escaped) and is **never
 retried** — it goes straight to the dead-letter queue (the incoming body, byte-identical,
-with no `dead_letter` block) when `dead_letter` is enabled (or `on_unknown_urn=DEAD_LETTER`), and
+with no `dead_letter` block) when `dead_letter` is enabled, and
 `on_unknown_urn=DELETE` drops it, whatever `max_attempts` is. With `dead_letter` off, **SQS and Azure
 Service Bus no longer drop it** (ADR-0037): it is left to the broker's native mechanism and logged
 (SQS: no `DeleteMessage`, so visibility expiry redelivers it — the gate rejects it again — and the
 queue's `RedrivePolicy` moves it to the native DLQ after `maxReceiveCount`; Azure Service Bus: an
 explicit native `DeadLetter` with reason `unsupported schema version` into `$DeadLetterQueue`
-instead of `Complete`). Kafka, Artemis and Pulsar still acknowledge and drop it. If the dead-letter write fails the message is
+instead of `Complete`). Kafka, Artemis and Pulsar acknowledge and drop it with the terminal-drop
+warning (`reason=dead_letter_disabled`; with `dead_letter` off the `dead_letter` strategy never writes it). If the dead-letter write fails the message is
 left unacknowledged (an error is logged), is never retried and never reaches a handler; the
 dead-letter write is attempted again when the broker brings it back, which depends on the
 broker:
@@ -206,7 +223,7 @@ standard queue; a larger value, or any per-message delay on a FIFO queue, raises
 
 **Poison bodies.** A body that does not decode, or has no identity, is never retried by the SDK
 (ADR-0037): `dead_letter=True` writes the ADR-0035 record to the DLQ (`<queue>-dlq` on SQS, `<queue>.dlq` elsewhere) and then deletes it,
-`on_unknown_urn=DELETE` deletes it, and with the DLQ off it is **not deleted and not re-sent**: the
+`on_unknown_urn=DELETE` deletes it, and with the DLQ off (the `dead_letter` strategy included) it is **not deleted and not re-sent**: the
 transport's `settle_native` capability leaves it to SQS on the first delivery (visibility expiry,
 then the queue's `RedrivePolicy`; the event is logged). Azure Service Bus does the same with a native
 `DeadLetter` (reason `poison`). Every other transport keeps the bounded retry up to `max_attempts`.
@@ -255,42 +272,55 @@ value and key byte for byte back to its work topic once the tier delay has elaps
 `bq-delay` / `bq-original-topic` are dropped) and commits only after the broker confirmed the
 write, so delivery stays at-least-once. It holds every record it has accepted per partition (oldest
 first, a record never overtakes the one before it) and a failed write rewinds the partition to the
-failed record. Without `retry_tiers_ms`, `publish_delayed` and a retry
-raise `BabelQueueError` and nothing is produced. The worker does not stop on that error: it logs
-it, leaves the record uncommitted (the consumer seeks back to it and the loop pauses briefly, so
-the record is redelivered and never lost) and keeps consuming. A worker started without tiers
-while `max_attempts` is above 1 logs a warning at start-up: a failing handler cannot be retried
-(the record keeps failing in place) until tiers are configured. The re-inject delay is measured from the record
+failed record. Without `retry_tiers_ms`, `publish_delayed` and a delayed retry
+(`release`) raise `BabelQueueError` and nothing is produced. The worker does
+not stop on that error: it logs it, leaves the record uncommitted (the consumer seeks back to it and the loop
+pauses briefly, so the record is redelivered and never lost) and keeps consuming.
+
+**No tiers: bounded retry in place, with or without a DLQ** (ADR-0044 decision 3, broker-bindings 6.5). With no
+`retry_tiers_ms`, a failing handler (or an unknown URN under `fail`) neither raises
+nor stalls the partition: the record is left uncommitted, re-read after the same short pause and counted
+**per offset in this process** (the count is at least the record's `bq-attempts` + 1; the table is
+bounded and a restart empties it). Below `max_attempts` it is redelivered and **nothing is written** (the first failure
+never reaches the DLQ and never stalls the partition); at `max_attempts` it is written to `<topic>.dlq` (reason `failed` /
+`unknown_urn`, `attempts` = the in-place count) and the offset is committed, or, with `dead_letter` off, committed with one
+`Terminal drop: reason=exhausted` (or `unknown_urn`) warning. A failed DLQ write leaves it uncommitted. Nothing is republished
+to a retry topic, so `bq-attempts` does not change. A worker started this way while `max_attempts` is above 1 logs a
+start-up warning saying so. The re-inject delay is measured from the record
 timestamp: set `message.timestamp.type=LogAppendTime` on the `.retry.<n>` topics so that
 timestamp is the broker's, not a producer clock's.
 
 **Records without an identity are poison.** A Kafka record whose JSON object has neither a valid
 string `job` nor a valid string `urn` (ADR-0034 section 10) is poison, not an unknown URN. With
-the DLQ on (`dead_letter` or `on_unknown_urn=DEAD_LETTER`) it is dead-lettered on its first delivery
+the DLQ on (`dead_letter`) it is dead-lettered on its first delivery
 (wrapped with `dead_letter.reason: "poison"`, key preserved) and never retried: the record is
 written to `<topic>.dlq` (which must exist) and its offset is committed once that write
-is confirmed; a failed write leaves it uncommitted and rewound. With the DLQ off nothing is written:
+is confirmed; a failed write leaves it uncommitted and rewound. With the DLQ off nothing is written
+(`on_unknown_urn=DEAD_LETTER` included, ADR-0044: a logged drop):
 `on_unknown_urn=DELETE` drops it, any other strategy retries it through the retry tiers up to
 `max_attempts` and then drops it. **Without retry tiers** that bounded retry has no tier to use, so
 (with the DLQ off and `on_unknown_urn` not `DELETE`) the poison record is committed, dropped and logged
 instead of blocking the partition (section 6.5 degrade-to-delete, ADR-0036 decision 5); enable
-`dead_letter` to keep it in `<topic>.dlq`. A failing handler without tiers still cannot be retried, as above.
+`dead_letter` to keep it in `<topic>.dlq`. A failing handler without tiers is retried in place and bounded, as above.
 
 ### Poison messages on every other transport
 
 A message body that does not decode into an envelope (not a JSON object, malformed, a wrongly typed
 member, or bytes that are not valid UTF-8, even inside a JSON string) or that has neither a valid
 string `job` nor a valid string `urn` is **poison** on every transport (ADR-0036 decisions 2, 4 and
-6; conformance `identity_verdict`). It is never handed to a handler and never takes the
+6; conformance `identity_verdict`). So is a body with a UTF-16 surrogate that is not part of a valid
+pair in any JSON string, a member name included (`"\ud800"`, ADR-0045, RFC 7493 section 2.1); a valid
+pair (`"\ud83d\ude00"`) and an escaped backslash (`"\\ud800"`) are fine. It is never handed to a handler and never takes the
 unknown-URN strategies, which are for a valid envelope whose URN has no handler:
 
-- DLQ on (`dead_letter` or `on_unknown_urn=DEAD_LETTER`): written to `<queue>.dlq` at once, with no
+- DLQ on (`dead_letter`): written to `<queue>.dlq` at once, with no
   retry, as the ADR-0035 record (`dead_letter.reason: "poison"`, the original body preserved,
   base64 plus `raw_encoding` when it is not UTF-8), then acknowledged. A failed write leaves it
   unacknowledged.
 - `on_unknown_urn=DELETE`: acknowledged and dropped (logged).
 - DLQ off: the bounded `FAIL` path (`RELEASE` is replaced by it): retried up to `max_attempts`, then
-  dropped and logged. The count comes from the broker where it has one (SQS receive count, Pulsar
+  dropped with the terminal-drop warning (`reason=exhausted`); `on_unknown_urn=DEAD_LETTER` writes
+  nothing and drops it at once (`reason=dead_letter_disabled`). The count comes from the broker where it has one (SQS receive count, Pulsar
   `bq-attempts` / redelivery count), otherwise from a bare `{"attempts": n}` body the retry leaves.
 
 On Redis (both layouts) an identity-less body is dead-lettered as poison in **every** configuration,
@@ -308,7 +338,9 @@ reservations back to the end of the list, so a `kill -9` no longer strands a mes
 `:processing`; a late ack of a swept reservation touches nothing of the newer one. `retry_after`
 (default **90** seconds; `None` / `?retry_after=null` disables recovery) sets that deadline, and
 `migration_batch_size` (`-1` = all, otherwise `>= 1`) bounds how many due members one sweep or
-migration moves. To consume a **shared** Laravel BabelQueue Redis queue instead, enable
+migration moves. A retry of a failed handler is **held** for that lease (or for `retry_backoff` when you set one) instead of
+being re-run at once: the reservation is re-armed in place and the sweep returns it when the deadline passes (ADR-0044);
+with `retry_after=None` it goes straight back to the ready list. To consume a **shared** Laravel BabelQueue Redis queue instead, enable
 Laravel-compatible mode:
 
 ```python

@@ -18,6 +18,7 @@ from typing import Any, List, Tuple
 
 from babelqueue import BabelQueue, EnvelopeCodec, UnknownUrnStrategy
 from babelqueue.asb_transport import AsbTransport
+from babelqueue.codec import has_invalid_utf8
 from babelqueue.artemis_transport import ArtemisTransport
 from babelqueue.pika_transport import PikaTransport
 from babelqueue.pulsar_transport import PulsarTransport
@@ -124,12 +125,17 @@ class MemoryPoisonTest(unittest.TestCase):
                     (record,) = self.dlq(app)
                     assert_poison_record(self, record, body)
 
-    def test_the_dead_letter_strategy_writes_the_record_even_with_dead_lettering_off(self) -> None:
+    def test_the_dead_letter_strategy_never_writes_a_record_with_dead_lettering_off(self) -> None:
+        # ADR-0044 decision 4: ``dead_letter: off`` means nothing is written, the strategy included;
+        # it is a terminal drop with ``reason=dead_letter_disabled`` (it used to write the record).
         app, calls = self.app(on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
-        self.assertEqual(1, self.feed(app, "not json"))
-        (record,) = self.dlq(app)
-        assert_poison_record(self, record, "not json")
+        with self.assertLogs("babelqueue.app", level="WARNING") as logs:
+            self.assertEqual(1, self.feed(app, "not json"))
+        self.assertEqual([], self.dlq(app))
+        self.assertEqual(0, app.transport.size("orders"))
         self.assertEqual([], calls)
+        (line,) = logs.output
+        self.assertIn("reason=dead_letter_disabled", line)
 
     def test_delete_drops_poison_with_a_log_and_writes_nothing(self) -> None:
         for dead_letter in (False, True):
@@ -150,7 +156,10 @@ class MemoryPoisonTest(unittest.TestCase):
                     self.assertEqual(0, app.transport.size("orders"))
                     self.assertEqual(0, app.transport.size("orders.dlq"))
                     self.assertEqual([], calls)
-                    self.assertTrue(any("Dropping a message" in m for m in logs.output))
+                    (line,) = logs.output
+                    self.assertIn("Terminal drop: reason=exhausted", line)  # a poison body, not an unknown URN
+                    self.assertIn("queue=orders", line)
+                    self.assertIn("attempts=3", line)
 
     def test_a_valid_envelope_with_no_handler_is_still_an_unknown_urn_not_poison(self) -> None:
         app, _ = self.app(dead_letter=True)
@@ -249,12 +258,13 @@ class MemoryPoisonTest(unittest.TestCase):
             self.assertEqual(1, self.feed(app, body))
         self.assertEqual([], calls)
         self.assertEqual(0, app.transport.size("orders.dlq"))
-        # The DLQ strategy writes the record even with dead-lettering off.
+        # The DLQ strategy never writes with dead-lettering off (ADR-0044 decision 4): a logged drop.
         app, calls = self.app(on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
-        self.assertEqual(1, self.feed(app, body))
+        with self.assertLogs("babelqueue.app", level="WARNING") as logs:
+            self.assertEqual(1, self.feed(app, body))
         self.assertEqual([], calls)
-        (record,) = self.dlq(app)
-        assert_poison_record(self, record, body)
+        self.assertEqual([], self.dlq(app))
+        self.assertIn("reason=dead_letter_disabled", logs.output[0])
         # DLQ off: the bounded FAIL path (retry up to max_attempts, then drop); never handled.
         app, calls = self.app()
         with self.assertLogs("babelqueue.app", level="WARNING"):
@@ -334,11 +344,25 @@ class SqsPoisonTest(unittest.TestCase):
         fake = FakeSQS()
         transport = SqsTransport("sqs://", client=fake, queue_url_prefix="http://fake")
         fake.seed(self.URL, "not json", 1)
-        app = BabelQueue(transport=transport, queue="orders", max_attempts=3,
+        app = BabelQueue(transport=transport, queue="orders", max_attempts=3, dead_letter=True,
                          on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
         app.consume("orders", max_messages=1, timeout=0, handle_signals=False)
         self.assertEqual(1, len(fake.deleted))
         assert_poison_record(self, fake.sent[-1]["MessageBody"], "not json")
+
+    def test_the_dead_letter_strategy_with_dead_lettering_off_is_left_to_the_broker(self) -> None:
+        # ADR-0044 decision 4: nothing is written; on SQS the poison route settles natively (no
+        # DeleteMessage, so visibility expiry and the queue's RedrivePolicy apply), not as a drop.
+        fake = FakeSQS()
+        transport = SqsTransport("sqs://", client=fake, queue_url_prefix="http://fake")
+        fake.seed(self.URL, "not json", 1)
+        app = BabelQueue(transport=transport, queue="orders", max_attempts=3,
+                         on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+        with self.assertLogs("babelqueue.app", level="WARNING") as logs:
+            app.consume("orders", max_messages=1, timeout=0, handle_signals=False)
+        self.assertEqual([], fake.deleted)
+        self.assertEqual([], fake.sent)
+        self.assertTrue(any("native mechanism" in line for line in logs.output))
 
     def test_the_delivery_carries_the_native_attempts(self) -> None:
         self.fake.seed(self.URL, "not json", 4)
@@ -438,6 +462,85 @@ def assert_base64_poison(case: unittest.TestCase, record: str, raw: bytes) -> No
     case.assertEqual(raw, base64.b64decode(parsed["raw"]))
 
 
+LONE_SURROGATE_ESCAPE = (
+    '{"job":"%s","trace_id":"t-1","data":{"s":"\\ud800"},"meta":{"schema_version":1},"attempts":0}' % URN
+)
+
+
+class ReconcileKeepsAPoisonBodyTest(unittest.TestCase):
+    """ADR-0035 / ADR-0045: SQS and Pulsar reconcile ``attempts`` on a redelivery. A body with a lone
+    surrogate escape is poison: it must come out of the reconcile byte for byte. A body with an invalid
+    UTF-8 byte keeps what it always had (only its ``attempts`` is reconciled, nothing else changes).
+    Either way the DLQ record keeps the original body instead of a bare ``{"attempts": N}``."""
+
+    INVALID = INVALID_UTF8_IN_STRING.decode("utf-8", "surrogateescape")
+
+    @staticmethod
+    def with_attempts(body: str, attempts: int) -> str:
+        return body.replace('"attempts":0', '"attempts":%d' % attempts)
+
+    def test_the_sqs_reconcile_leaves_a_lone_surrogate_body_alone(self) -> None:
+        for receive_count in ("2", "3", 5):
+            with self.subTest(receive_count=receive_count):
+                self.assertEqual(LONE_SURROGATE_ESCAPE, SqsTransport._reconcile(LONE_SURROGATE_ESCAPE, receive_count))
+
+    def test_the_sqs_reconcile_of_an_invalid_utf8_body_changes_only_attempts(self) -> None:
+        self.assertEqual(self.with_attempts(self.INVALID, 2), SqsTransport._reconcile(self.INVALID, "3"))
+
+    def test_the_pulsar_reconcile_leaves_a_lone_surrogate_body_alone(self) -> None:
+        for redelivery_count, properties in ((2, None), (0, {"bq-attempts": "2"})):
+            with self.subTest(redelivery_count=redelivery_count):
+                self.assertEqual(
+                    (LONE_SURROGATE_ESCAPE, ""),
+                    PulsarTransport._reconcile(LONE_SURROGATE_ESCAPE, redelivery_count, properties),
+                )
+
+    def test_the_pulsar_reconcile_of_an_invalid_utf8_body_changes_only_attempts(self) -> None:
+        body, route = PulsarTransport._reconcile(self.INVALID, 2)
+        self.assertEqual((self.with_attempts(self.INVALID, 2), ""), (body, route))
+
+    def test_a_redelivered_sqs_poison_body_reaches_the_dlq_with_its_original_bytes(self) -> None:
+        for body, delivered in (
+            (LONE_SURROGATE_ESCAPE, LONE_SURROGATE_ESCAPE),
+            (self.INVALID, self.with_attempts(self.INVALID, 2)),
+        ):
+            with self.subTest(body=body):
+                fake = FakeSQS()
+                transport = SqsTransport("sqs://", client=fake, queue_url_prefix="http://fake")
+                fake.seed("http://fake/orders", body, 3)  # ApproximateReceiveCount 3: the reconcile runs
+                app = BabelQueue(transport=transport, queue="orders", max_attempts=5, dead_letter=True)
+                app.consume("orders", max_messages=1, timeout=0, handle_signals=False)
+                self.assertEqual(1, len(fake.sent))
+                record = fake.sent[-1]["MessageBody"]
+                assert_poison_record(self, record, delivered)
+                self.assertNotIn('{\\"attempts\\":2}', record)  # not the bare retry body
+                if body == LONE_SURROGATE_ESCAPE:  # a plain ``raw`` wrapper: the escape text itself is in it
+                    self.assertIn(json.dumps(delivered, ensure_ascii=False)[1:-1], record)
+
+    def test_a_redelivered_pulsar_poison_body_reaches_the_dlq_with_its_original_bytes(self) -> None:
+        class Raw(PulsarMessage):
+            def data(self) -> bytes:  # the bytes as the broker holds them
+                return self._raw.encode("utf-8", "surrogateescape")
+
+        for body, delivered in (
+            (LONE_SURROGATE_ESCAPE, LONE_SURROGATE_ESCAPE),
+            (self.INVALID, self.with_attempts(self.INVALID, 2)),
+        ):
+            with self.subTest(body=body):
+                consumer = PulsarConsumer([Raw(body, 2)])
+                client = PulsarClient(producer=PulsarProducer(), consumer=consumer)
+                app = BabelQueue(
+                    transport=PulsarTransport("pulsar://localhost:6650", client=client),
+                    queue="orders", max_attempts=5, dead_letter=True,
+                )
+                app.consume("orders", max_messages=1, timeout=0, handle_signals=False)
+                ((content, _),) = client.producer.sent
+                record = content.decode("utf-8")
+                assert_poison_record(self, record, delivered)
+                self.assertNotIn('{\\"attempts\\":2}', record)
+                self.assertEqual(1, len(consumer.acked))
+
+
 class InvalidUtf8InsideAJsonStringTest(unittest.TestCase):
     """error-handling.md section 7: invalid UTF-8 is poison even when it sits inside a JSON string,
     where the lossless read leaves a lone surrogate ``json.loads`` accepts. It never reaches a
@@ -447,9 +550,13 @@ class InvalidUtf8InsideAJsonStringTest(unittest.TestCase):
         text = INVALID_UTF8_IN_STRING.decode("utf-8", "surrogateescape")
         self.assertIsNotNone(EnvelopeCodec.poison_cause(text))
         self.assertIsNotNone(EnvelopeCodec.poison_cause(text, require_identity=False))
-        # A ``\udcff`` *escape* is plain ASCII in the text and stays a valid envelope.
+        # A ``\udcff`` *escape* is plain ASCII in the text, not an invalid byte: the invalid-UTF-8 rule
+        # does not flag it. It is poison all the same (ADR-0045: a lone surrogate escape), while the
+        # same code point written as a valid pair stays a valid envelope.
         escaped = '{"job":"%s","data":{"s":"\\udcff"},"attempts":0}' % URN
-        self.assertIsNone(EnvelopeCodec.poison_cause(escaped))
+        self.assertFalse(has_invalid_utf8(escaped))
+        self.assertIsNotNone(EnvelopeCodec.poison_cause(escaped))
+        self.assertIsNone(EnvelopeCodec.poison_cause('{"job":"%s","data":{"s":"\\ud83d\\ude00"},"attempts":0}' % URN))
 
     def run_app(self, transport: Any) -> List[str]:
         calls: List[str] = []
@@ -552,7 +659,7 @@ class AsbPoisonTest(unittest.TestCase):
         receiver = AsbReceiver([received])
         transport = AsbTransport(client=AsbClient(receiver=receiver))
         capture = _PublishCapture(transport)
-        app = BabelQueue(transport=transport, queue="orders", max_attempts=3,
+        app = BabelQueue(transport=transport, queue="orders", max_attempts=3, dead_letter=True,
                          on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
         app.register(URN, lambda data, meta: None)
         app.consume("orders", max_messages=1, timeout=0, handle_signals=False)
@@ -561,6 +668,22 @@ class AsbPoisonTest(unittest.TestCase):
         assert_poison_record(self, record, "not json")
         self.assertEqual([received], receiver.completed)
         self.assertEqual([], receiver.dead_lettered)
+
+    def test_the_dead_letter_strategy_with_dead_lettering_off_is_left_to_the_broker(self) -> None:
+        # ADR-0044 decision 4: nothing is written; on Azure Service Bus the poison route settles
+        # natively (an explicit DeadLetter with reason "poison"), not as a terminal drop.
+        received = AsbReceived("not json")
+        receiver = AsbReceiver([received])
+        transport = AsbTransport(client=AsbClient(receiver=receiver))
+        capture = _PublishCapture(transport)
+        app = BabelQueue(transport=transport, queue="orders", max_attempts=3,
+                         on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+        app.register(URN, lambda data, meta: None)
+        with self.assertLogs("babelqueue.app", level="WARNING"):
+            app.consume("orders", max_messages=1, timeout=0, handle_signals=False)
+        self.assertEqual([], capture.written)
+        self.assertEqual([], receiver.completed)
+        self.assertEqual([(received, "poison")], [(m, r) for m, r, _ in receiver.dead_lettered])
 
 
 class ArtemisPoisonTest(unittest.TestCase):

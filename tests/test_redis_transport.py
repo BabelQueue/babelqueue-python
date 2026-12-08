@@ -1172,17 +1172,86 @@ class LegacyLayoutTest(_BrokerTest):
         self.assertIsNone(tr.pop(self.queue, timeout=0))
         self.assertEqual(self.client.llen(self.processing), 1)
 
-    def test_release_ignores_the_delay_and_requeues_at_the_end(self):
+    def test_release_without_a_delay_requeues_at_the_end(self):
         first, second = make_body(self.queue, {"n": 1}), make_body(self.queue, {"n": 2})
         self.tr.publish(self.queue, first)
         self.tr.publish(self.queue, second)
         msg = self.tr.pop(self.queue, timeout=0)
-        self.tr.release(msg, 30)  # no delayed set in the legacy layout: delay is ignored
+        self.tr.release(msg, 0)
         self.assertEqual(self.client.llen(self.processing), 0)
         self.assertEqual(self.client.zcard(self.deadlines), 0)
         stored = self.client.lrange(self.queue, 0, -1)
         self.assertEqual(stored[0], second)
         self.assertEqual(json.loads(stored[1])["attempts"], 1)
+
+    def test_release_with_a_delay_holds_the_reservation_until_the_sweep_returns_it(self):
+        # The legacy layout has no delayed set (ADR-0044 owner decision 2026-12-05): a delayed retry
+        # re-arms the reservation in place and the ordinary sweep returns it once the deadline passes.
+        self.tr.publish(self.queue, make_body(self.queue, {"n": 1}))
+        msg = self.tr.pop(self.queue, timeout=0)
+        self.tr.release(msg, 30)
+        self.assertEqual(self.client.llen(self.queue), 0)  # not back on the ready list yet
+        (held,) = self.client.lrange(self.processing, 0, -1)
+        self.assertEqual(json.loads(held)["attempts"], 1)
+        ((member, score),) = self.client.zrange(self.deadlines, 0, -1, withscores=True)
+        self.assertEqual(int(score), self.now + 30)
+        self.assertEqual(member[32:], ":" + held)  # the section 1.7 member format, a NEW token
+        self.assertNotEqual(member[:32], msg.handle.token)
+        self.assertIsNone(self.tr.pop(self.queue, timeout=0))  # nothing deliverable before the deadline
+        self.clock.advance(31)
+        again = self.tr.pop(self.queue, timeout=0)  # the sweep returned it; same body, attempts kept
+        assert again is not None
+        self.assertEqual(json.loads(again.body)["attempts"], 1)
+
+    def test_a_stale_reservation_is_not_re_armed(self):
+        self.tr.publish(self.queue, make_body(self.queue))
+        msg = self.tr.pop(self.queue, timeout=0)
+        self.clock.advance(self.retry_after + 1)
+        self.tr._sweep(self.queue)  # noqa: SLF001 - the lease lapsed and the sweep took it back
+        with self.assertLogs("babelqueue.redis", level="WARNING"):
+            self.tr.release(msg, 30)
+        self.assertEqual(self.client.zcard(self.deadlines), 0)  # touched nothing
+        self.assertEqual(self.client.llen(self.queue), 1)  # only the sweep's copy
+
+    def test_a_failing_handler_waits_the_retry_after_lease_when_no_backoff_is_configured(self):
+        # ADR-0044 owner decision 2026-12-05: below the cap the retry is held for ``retry_after`` (here
+        # 90 s), not put straight back on the ready list where it would be re-run at once.
+        app = self.app(max_attempts=3)
+        calls = []
+
+        def boom(data, meta):  # noqa: ANN001
+            calls.append(1)
+            raise RuntimeError("boom")
+
+        app.register(URN, boom)
+        app.publish(URN, {"x": 1})
+        self.assertEqual(app.consume(self.queue, max_messages=1, timeout=0), 1)
+        self.assertEqual(self.client.llen(self.queue), 0)
+        self.assertEqual(self.client.llen(self.processing), 1)
+        ((_, score),) = self.client.zrange(self.deadlines, 0, -1, withscores=True)
+        self.assertEqual(int(score), self.now + self.retry_after)
+        self.assertEqual(app.consume(self.queue, max_messages=1, timeout=0), 0)  # not yet
+        self.assertEqual(len(calls), 1)
+        self.clock.advance(self.retry_after + 1)
+        self.assertEqual(app.consume(self.queue, max_messages=1, timeout=0), 1)
+        self.assertEqual(len(calls), 2)
+
+    def test_a_configured_backoff_wins_over_the_lease(self):
+        app = self.app(max_attempts=3, retry_backoff=5)
+        app.register(URN, lambda data, meta: (_ for _ in ()).throw(RuntimeError("boom")))
+        app.publish(URN, {"x": 1})
+        app.consume(self.queue, max_messages=1, timeout=0)
+        ((_, score),) = self.client.zrange(self.deadlines, 0, -1, withscores=True)
+        self.assertEqual(int(score), self.now + 5)
+
+    def test_without_a_lease_there_is_no_default_delay(self):
+        tr = self.transport(retry_after=None)
+        app = self.app(tr=tr, max_attempts=3)
+        app.register(URN, lambda data, meta: (_ for _ in ()).throw(RuntimeError("boom")))
+        app.publish(URN, {"x": 1})
+        app.consume(self.queue, max_messages=1, timeout=0)
+        self.assertEqual(self.client.llen(self.queue), 1)  # straight back on the ready list
+        self.assertEqual(self.client.zcard(self.deadlines), 0)
 
     def test_release_reframes_the_headers(self):
         body = make_body(self.queue)
@@ -1251,7 +1320,9 @@ class LegacyLayoutTest(_BrokerTest):
 
         app.register(URN, boom)
         app.publish(URN, {"x": 1})
-        self.assertEqual(app.consume(self.queue, max_messages=2, timeout=0), 2)
+        self.assertEqual(app.consume(self.queue, max_messages=1, timeout=0), 1)
+        self.clock.advance(self.retry_after + 1)  # the retry waits out the lease (ADR-0044)
+        self.assertEqual(app.consume(self.queue, max_messages=1, timeout=0), 1)
         self.assertEqual(len(calls), 2)
         (record,) = self.client.lrange(f"{self.queue}.dlq", 0, -1)
         self.assertEqual(json.loads(record)["attempts"], 2)

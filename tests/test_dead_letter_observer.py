@@ -89,9 +89,18 @@ def test_a_retry_that_is_not_yet_exhausted_is_not_a_dead_letter() -> None:
 
 def test_an_unknown_urn_under_dead_letter_reports_its_reason() -> None:
     seen = Recorder()
-    app = _app(observer=seen, on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+    app = _app(observer=seen, on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER, dead_letter=True)
     _delivery(app, _valid_body())
     assert seen.events == [DeadLetterEvent(queue="orders", dead_letter_queue="orders.dlq", reason="unknown_urn")]
+
+
+def test_an_unknown_urn_under_dead_letter_with_dead_lettering_off_is_a_drop_not_a_dead_letter() -> None:
+    # ADR-0044 decision 4: nothing is written, so there is nothing to report.
+    seen = Recorder()
+    app = _app(observer=seen, on_unknown_urn=UnknownUrnStrategy.DEAD_LETTER)
+    _delivery(app, _valid_body())
+    assert seen.events == []
+    assert app.transport.size("orders.dlq") == 0
 
 
 def test_a_poison_body_reports_the_poison_reason() -> None:

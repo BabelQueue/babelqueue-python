@@ -66,6 +66,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
@@ -115,6 +116,9 @@ DEFAULT_DELIVERY_TIMEOUT = 30.0
 #: The RECOMMENDED retry-topic tiers (§6.4), in milliseconds: 5 s, 30 s, 5 min, 30 min. Opt-in: a
 #: transport created without ``retry_tiers_ms`` has no tiers and ``publish_delayed`` / retry raise.
 DEFAULT_RETRY_TIERS_MS = [5000, 30000, 300000, 1800000]
+
+#: How many record offsets the in-place delivery counter remembers (the oldest are forgotten first).
+IN_PLACE_COUNTER_LIMIT = 4096
 
 #: Record headers the SDK adds to a record parked on a retry topic (§6.4/§6.5). The re-inject
 #: consumer removes the first two when it moves the record back to its work topic.
@@ -198,6 +202,9 @@ class KafkaTransport(Transport):
         self._consumers: Dict[str, Any] = {}
         # Per queue: the records handed out that have been neither acked nor rewound yet (one for
         # ``pop``; several for ``pop_batch``, which a drain-first consumer such as ``redrive`` uses).
+        #: Deliveries this process has had of a record, keyed (queue, topic, partition, offset): the bound
+        #: of the no-tiers, no-DLQ retry in place (:meth:`count_in_place_delivery`).
+        self._in_place_deliveries: "OrderedDict[Tuple[Any, ...], int]" = OrderedDict()
         self._pending: Dict[str, List[Any]] = {}
         # Per queue: records acked while an earlier record on the same partition was still in
         # flight. Kafka's commit is a cumulative per-partition position, so committing them now
@@ -836,6 +843,25 @@ class KafkaTransport(Transport):
             return
         top = max(committable, key=self._offset_of)
         self._consumer(queue).commit(message=top, asynchronous=False)
+
+    def count_in_place_delivery(self, message: ReceivedMessage) -> int:
+        """:class:`~babelqueue.transport.InPlaceRetrier`: count one more delivery of the record behind
+        ``message`` (keyed by topic, partition and offset) and return how many this process has had of
+        it, this one included. The table is process-local and bounded (the oldest offsets are
+        forgotten first): a record that loops can only ever be the one at the head of a partition, so
+        a small table is enough, and one that restarts empty with the process conforms (broker-bindings
+        section 6.5, "No tiers and no DLQ")."""
+        key = (message.queue, *self._partition_of(message.handle), self._offset_of(message.handle))
+        count = self._in_place_deliveries.pop(key, 0) + 1
+        self._in_place_deliveries[key] = count  # most recent last
+        while len(self._in_place_deliveries) > IN_PLACE_COUNTER_LIMIT:
+            self._in_place_deliveries.popitem(last=False)
+        return count
+
+    def forget_in_place_delivery(self, message: ReceivedMessage) -> None:
+        """:class:`~babelqueue.transport.InPlaceRetrier`: drop the count of ``message``'s record."""
+        key = (message.queue, *self._partition_of(message.handle), self._offset_of(message.handle))
+        self._in_place_deliveries.pop(key, None)
 
     def rewind(self, message: ReceivedMessage) -> None:
         """Seek the partition back to ``message``'s offset so the next ``pop`` returns it again

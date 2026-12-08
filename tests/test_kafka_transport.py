@@ -1656,10 +1656,13 @@ class KafkaPoisonWrapTest(unittest.TestCase):
                     produced = self._poison(value, dead_letter=dlq_on, on_unknown_urn="delete")
                     self.assertEqual(produced, [])  # committed (the helper asserts it), nothing written
 
-    def test_dead_letter_strategy_writes_poison_even_with_dead_letter_off(self):
-        produced = self._poison(b"nope", dead_letter=False, on_unknown_urn="dead_letter")
-        self.assertEqual([m["topic"] for m in produced], ["orders.dlq"])
-        poison_dlq(self, produced[0]["value"])
+    def test_dead_letter_strategy_writes_nothing_with_dead_letter_off(self):
+        # ADR-0044 decision 4: ``dead_letter: off`` means nothing is written, the strategy included
+        # (it used to write the record); the record is committed and dropped with a logged warning.
+        with self.assertLogs("babelqueue.app", level="WARNING") as logs:
+            produced = self._poison(b"nope", dead_letter=False, on_unknown_urn="dead_letter")
+        self.assertEqual(produced, [])
+        self.assertIn("reason=dead_letter_disabled", logs.output[0])
 
     def test_poison_without_a_dlq_is_retried_through_the_tiers_not_dead_lettered(self):
         # Go ``routePoison``: DLQ off + FAIL / RELEASE -> the bounded FAIL path, never a DLQ write.
