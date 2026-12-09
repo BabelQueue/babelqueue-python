@@ -683,6 +683,15 @@ KNOWN_GAPS: Dict[str, Dict[str, str]] = _known_gaps()
 #: Filled by :func:`_run_cases`; read by ``run_section`` in ``test_conformance.py``.
 GAP_RESULTS: Dict[Tuple[str, str], Optional[str]] = {}
 
+#: ``(section, case id) -> reason`` of a case the runtime legitimately does not apply (the results format's
+#: ADR-backed ``skip``). Filled by :func:`_run_cases` when an evaluator raises :class:`_CaseSkipped`; read by
+#: ``run_section`` in ``test_conformance.py``. The reason always cites the authorising ADR.
+CASE_SKIPS: Dict[Tuple[str, str], str] = {}
+
+
+class _CaseSkipped(Exception):
+    """An evaluator's signal that the case does not apply to this runtime; carries the ADR-citing reason."""
+
 
 def _ensure(condition: bool, message: str) -> None:
     if not condition:
@@ -853,6 +862,16 @@ def _entry_matches(member: str, score: float, expected: Mapping[str, Any]) -> bo
         return False
     if "member" in expected:
         return member == expected["member"]
+    if "raw_json" in expected:  # 1.14.0: member ``<token>:<raw>`` whose raw is compared as parsed JSON
+        token, separator, raw = member.partition(":")
+        if not separator or not re.fullmatch(r"[0-9a-f]{32}", token):
+            return False
+        if expected["token"] != _DEADLINE_ANY and token != expected["token"]:
+            return False
+        try:
+            return _strict_equal(json.loads(raw), expected["raw_json"])
+        except ValueError:
+            return False
     if "token" in expected:
         if expected["token"] == _DEADLINE_ANY:
             return re.fullmatch(r"[0-9a-f]{32}:" + re.escape(expected["raw"]), member) is not None
@@ -984,6 +1003,8 @@ class _LayoutScenario:
             self.transport.dead_letter(message, f"{self.queue}.dlq", message.body)
         elif op == "terminal":
             observed["logged"] = self.terminal(step)
+        elif op == "retry":
+            self.retry(step)
         else:
             raise AssertionError(f"unknown redis_layout op {op!r}")
         return observed
@@ -1026,6 +1047,32 @@ class _LayoutScenario:
             root.removeHandler(collector)
             root.setLevel(previous)
         return records
+
+    def retry(self, step: Mapping[str, Any]) -> None:
+        """The ``retry`` op (1.14.0, ADR-0044 decision 6): settle a reservation BELOW the cap through the
+        runtime's REAL consumer path (:meth:`BabelQueue.dispatch`) with the clock pinned to ``step.now``.
+        ``handler_fails``: a handler for the body's URN always throws; ``unknown_urn``: none is registered and
+        the strategy is ``on_unknown_urn``. ``backoff`` is the runtime's retry backoff as a fixed base delay
+        (multiplier 1, no jitter, no cap); the dead-letter setting stays at the runtime default."""
+        message = self.reservation(step["reservation"])
+        app = BabelQueue(
+            transport=self.transport,
+            queue=self.queue,
+            max_attempts=step["max_attempts"],
+            on_unknown_urn=step.get("on_unknown_urn", "fail"),
+            retry_backoff=float(step.get("backoff") or 0),
+            retry_backoff_multiplier=1.0,
+            retry_backoff_max=0.0,
+            retry_jitter="none",
+        )
+        if step["trigger"] == "handler_fails":
+            def always_fails(data: Any, meta: Any) -> None:
+                raise RuntimeError("handler failure")
+
+            app.register(EnvelopeCodec.urn(EnvelopeCodec.decode_lenient(message.body)), always_fails)
+        else:
+            _ensure(step["trigger"] == "unknown_urn", f"unknown retry trigger {step['trigger']!r}")
+        app.dispatch(message)
 
     # -- expectations
     def check_logged(self, expected: Mapping[str, Any], records: Optional[List[logging.LogRecord]]) -> None:
@@ -1075,6 +1122,13 @@ class _LayoutScenario:
             wanted = [expect["ready_generate"]["member"] % i for i in range(expect["ready_generate"]["count"])]
             actual_ready = list(self.client.lrange(self.ready_key, 0, -1))
             _ensure(actual_ready == wanted, f"ready (generated): {actual_ready[:3]!r}... != {wanted[:3]!r}...")
+        if "ready_json" in expect:  # 1.14.0: bodies compared as parsed JSON, in list order
+            actual_ready = [json.loads(member) for member in self.client.lrange(self.ready_key, 0, -1)]
+            _ensure(
+                len(actual_ready) == len(expect["ready_json"])
+                and all(_strict_equal(got, want) for got, want in zip(actual_ready, expect["ready_json"])),
+                f"ready_json: {actual_ready!r} != {expect['ready_json']!r}",
+            )
         if "ready_count" in expect:
             count = self.client.llen(self.ready_key)
             _ensure(count == expect["ready_count"], f"ready_count: {count} != {expect['ready_count']}")
@@ -1093,6 +1147,13 @@ class _LayoutScenario:
         if "notify" in expect:
             count = self.client.llen(self.key("notify"))
             _ensure(count == expect["notify"], f"notify: {count} != {expect['notify']}")
+        if "processing_json" in expect:  # 1.14.0
+            actual_json = [json.loads(member) for member in self.client.lrange(self.key("processing"), 0, -1)]
+            _ensure(
+                len(actual_json) == len(expect["processing_json"])
+                and all(_strict_equal(got, want) for got, want in zip(actual_json, expect["processing_json"])),
+                f"processing_json: {actual_json!r} != {expect['processing_json']!r}",
+            )
         if "processing" in expect:
             actual_processing = list(self.client.lrange(self.key("processing"), 0, -1))
             _ensure(
@@ -1126,6 +1187,15 @@ def _eval_redis_layout(case: Mapping[str, Any]) -> None:
             # cjson.encode guard cannot be exercised on the emulator (see PopScriptWithoutRedisTest
             # for the broker-free proof). CI runs these against a real redis:7 (BQ_REQUIRE_REDIS).
             raise unittest.SkipTest("encode-fails-* needs a real Redis: the emulator's cjson masks the bug")
+        for step in case["steps"]:
+            if step["op"] == "retry" and (step.get("release_delay") or 0) > 0:
+                # legacy_retry_delay: the rows with a positive ``release_delay`` need an SDK option for an
+                # explicit failure delay on the handler-failure path; Python has none (its only release
+                # delay, ``unknown_urn_release_delay``, belongs to the ``release`` unknown-URN strategy).
+                raise _CaseSkipped(
+                    "ADR-0044: the Python runtime has no explicit failure/release delay option on the "
+                    "handler-failure path (retry_backoff is its only failure delay)"
+                )
         _LayoutScenario(case).run()
     else:
         _eval_redis_key_names(case)
@@ -1720,12 +1790,22 @@ def _run_cases(
         if not select(case_id):
             continue
         ran += 1
+        CASE_SKIPS.pop((section, case_id), None)
         if case_id not in gaps:
             with test.subTest(case=case_id):
-                evaluate(case)
+                try:
+                    evaluate(case)
+                except _CaseSkipped as skipped:
+                    CASE_SKIPS[(section, case_id)] = str(skipped)
+                    # Recorded for results.json above; also shown as a skipped subtest, so a plain
+                    # pytest run does not count an unevaluated case as passed.
+                    raise unittest.SkipTest(str(skipped)) from None
             continue
         try:
             evaluate(case)
+        except _CaseSkipped as skipped:
+            CASE_SKIPS[(section, case_id)] = str(skipped)
+            continue
         except AssertionError as exc:  # only an assertion is the expected outcome; bugs propagate
             GAP_RESULTS[(section, case_id)] = f"{type(exc).__name__}: {exc}"
         else:
@@ -1755,8 +1835,8 @@ class JobTypeConformanceTest(unittest.TestCase):
 
 
 class RunnerCaseIdTest(unittest.TestCase):
-    #: ``section -> number of case ids`` of the vendored conformance 1.13.0 manifest.
-    EXPECTED_COUNTS = {"identity_verdict": 127, "pulsar_exhaustion": 29, "trim": 35, "job_type": 11, "traceparent": 20, "delay": 9, "backoff": 29, "redis_layout": 74, "redis_delay": 8, "retry_backoff": 18, "kafka_poison": 92, "poison_dlq": 43, "idempotency": 7, "redis": 1, "rabbitmq": 1, "version_gate_pulsar": 17, "version_gate_artemis": 17, "version_gate_sqs": 17, "version_gate_asb": 17, "span-shape": 37, "trace-id": 43, "metrics": 29}
+    #: ``section -> number of case ids`` of the vendored conformance 1.14.0 manifest.
+    EXPECTED_COUNTS = {"identity_verdict": 127, "pulsar_exhaustion": 29, "trim": 35, "job_type": 11, "traceparent": 20, "delay": 9, "backoff": 29, "redis_layout": 86, "redis_delay": 8, "retry_backoff": 18, "kafka_poison": 92, "poison_dlq": 43, "idempotency": 7, "redis": 1, "rabbitmq": 1, "version_gate_pulsar": 17, "version_gate_artemis": 17, "version_gate_sqs": 17, "version_gate_asb": 17, "span-shape": 37, "trace-id": 43, "metrics": 29}
 
     def test_case_id_counts_match_the_manifest(self) -> None:
         for section, count in self.EXPECTED_COUNTS.items():
