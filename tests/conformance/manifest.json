@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "conformance_version": "1.13.0",
+  "conformance_version": "1.14.0",
   "sections": {
     "cases": {
       "scope": "core"
@@ -2733,7 +2733,7 @@
     ]
   },
   "redis_layout": {
-    "description": "Redis key names in the Laravel-compatible layout (broker-bindings.md \u00a71.1). Scope: `redis`. For each case, with the transport in its Laravel-compatible layout and `key_prefix` the Laravel default, the keys used for the logical `queue` MUST equal `expect`: `ready` (list), `delayed` (sorted set, scored by available-at), `reserved` (sorted set, scored by the retry-after deadline), `notify` (blocking-pop wake-up). The names in `cases` are pinned without a broker (no Redis needed). Conformance 1.6.0 adds the behavioural blocks below (ADR-0033, ADR-0034; broker-bindings.md \u00a71.1, \u00a71.6, \u00a71.7); a deviation from the section 1.1 layout (for example a transport that ships only a `<queue>:processing` reliable-queue layout) is an SDK bug to be fixed in that SDK's phase, not a reason to skip: no ADR authorises a skip here. Behavioural blocks (live Redis): `delayed_score`, `migrate`, `reserve`, `pcall_poison`, `release` (zset layout, \u00a71.1/\u00a71.6/\u00a71.7) and `processing_sweep`, `processing_token`, `late_ack`, `identical_copies`, `retry_after_null`, `lrem_count`, `malformed_member`, `orphan`, `legacy_release_gate`, `legacy_dlq_gate` (legacy `:processing` layout, \u00a71.7), and, since 1.12.0, `dlq_key` (the default DLQ key, zset layout) and `legacy_dlq_key` (the default DLQ key, legacy layout), ADR-0043, and, since 1.13.0, `dlq_disabled` (zset layout) and `legacy_dlq_disabled` (legacy layout): the terminal drop with the DLQ off, ADR-0044. RUNNER CONTRACT: the cases in `cases` need no Redis; every behavioural block needs a live Redis (the CI service container is `redis:7`). When the environment variable `BQ_REQUIRE_REDIS` is set, a runner that cannot reach Redis MUST FAIL (not skip); when it is unset the runner skips the behavioural blocks and logs that it did. Each SDK's Redis transport CI sets `BQ_REQUIRE_REDIS` together with a `redis:7` service container. CASE DSL: a behavioural case has `layout` (`zset` or `legacy`), `queue`, `retry_after` (seconds; JSON null = disabled), optional `migration_batch_size`, an initial `state`, and ordered `steps`. Each step is `{op, now, ..., as?, expect?}`, `now` being the clock the SDK must use (fractional epoch seconds; the runner pins the clock or passes it in). Ops: `push_delayed` (`delay`, `body`: the SDK's delayed push), `migrate` (the \u00a71.6 migrate, as run before a reserve), `reserve` (stores the reservation under `as`), `release` (`reservation`, `delay`), `ack` (`reservation`), `sweep` (the legacy \u00a71.7 sweep alone), `dead_letter` (`reservation`, optional `reason` `failed` (default) or `poison`; the SDK's DLQ write, in the legacy layout behind the same gate as release, in the zset layout the DLQ write followed by the `ZREM` of the reserved member, which a failed write must not perform (broker-bindings.md \u00a71.1, ADR-0036 decision 7; block `dlq_key` since 1.12.0); `release` in the legacy layout is used with `delay: 0`). Since 1.13.0 the op `terminal` (the SDK's consumer settles a reservation with dead-lettering OFF and a handler that fails or no handler for the URN, with the expectation `logged: {reason}`: exactly one warning record; see block `dlq_disabled`). A `reservation` is an `as` name or an explicit `{token, raw}`. A reserve step may expect `outcome` (`delivered`, `empty` or `poison`), `handler_body` (the raw member exactly as the handler receives it) and `reported_attempts`. `state` and `expect` describe keys: zset layout `ready` (list of members, oldest first), `delayed` / `reserved` (lists of `{member, score}`, or `{member_json, score}` / `{body_json, score}` compared as parsed JSON because the reserve Lua re-encodes with cjson and the release body is SDK-encoded), `notify` (token count); `ready_generate` / `delayed_generate` `{count, member: \"item-%03d\", score}` expand to that many members; legacy layout `ready`, `processing` (list), `deadlines` (entries `{token, raw, score}` meaning member `<token>:<raw>`, or `{member, score}` for a verbatim member). A `token` of `\"<any>\"` matches any 32 lowercase hex characters (a new reservation's member is token + \":\" + raw; `tokens_distinct: true` also requires pairwise distinct tokens). A score of the string `\"+inf\"` is positive infinity. `expect` may also hold the counts `ready_count` (LLEN of the ready list of the case's layout: `<queue>` in the legacy layout, `<key_prefix><queue>` in the zset layout) and `dlq_count` (LLEN of the DLQ list: the bare `<queue>.dlq` in the legacy layout, `<key_prefix><queue>.dlq` in the zset layout), used where the SDK-built body is not pinned (`legacy_release_gate`, `legacy_dlq_gate`, `dlq_key`, `legacy_dlq_key`). Since 1.12.0 `dlq_notify_count` (LLEN of `<key_prefix><queue>.dlq:notify`; in the legacy layout `<queue>.dlq:notify`) and `other_layout_dlq_count` (LLEN of the DLQ list the other layout would use; see blocks `dlq_key` and `legacy_dlq_key`) are optional counts used only there. A key absent from `expect` is not asserted, and the DLQ key's content and the notify handling after a poison pop are deliberately not pinned. Members are compared byte for byte unless suffixed `_json`. Delayed-score formula: the same function as the `redis_delay` section (that section pins it over more inputs). Notes: the release body `attempts` is the raw body's `attempts` + 1 (equal to the count in the `:reserved` member), unknown keys and types and the `{}` / `[]` distinction are preserved (ADR-0031), the cjson-re-encoded `:reserved` member is exempt from byte-identity; the chunk size 100 of the migrate is observable only as completeness (the 250-item case), the SDK-visible `migration_batch_size` knob is tested with a small value.",
+    "description": "Redis key names in the Laravel-compatible layout (broker-bindings.md \u00a71.1). Scope: `redis`. For each case, with the transport in its Laravel-compatible layout and `key_prefix` the Laravel default, the keys used for the logical `queue` MUST equal `expect`: `ready` (list), `delayed` (sorted set, scored by available-at), `reserved` (sorted set, scored by the retry-after deadline), `notify` (blocking-pop wake-up). The names in `cases` are pinned without a broker (no Redis needed). Conformance 1.6.0 adds the behavioural blocks below (ADR-0033, ADR-0034; broker-bindings.md \u00a71.1, \u00a71.6, \u00a71.7); a deviation from the section 1.1 layout (for example a transport that ships only a `<queue>:processing` reliable-queue layout) is an SDK bug to be fixed in that SDK's phase, not a reason to skip: no ADR authorises a skip here. Behavioural blocks (live Redis): `delayed_score`, `migrate`, `reserve`, `pcall_poison`, `release` (zset layout, \u00a71.1/\u00a71.6/\u00a71.7) and `processing_sweep`, `processing_token`, `late_ack`, `identical_copies`, `retry_after_null`, `lrem_count`, `malformed_member`, `orphan`, `legacy_release_gate`, `legacy_dlq_gate` (legacy `:processing` layout, \u00a71.7), and, since 1.12.0, `dlq_key` (the default DLQ key, zset layout) and `legacy_dlq_key` (the default DLQ key, legacy layout), ADR-0043, and, since 1.13.0, `dlq_disabled` (zset layout) and `legacy_dlq_disabled` (legacy layout): the terminal drop with the DLQ off, ADR-0044, and, since 1.14.0, `legacy_retry_delay` (legacy layout): a handler failure below the cap is counted and re-armed with a delay, ADR-0044 / broker-bindings.md \u00a71.7 (\"A failed handler: counted and re-armed\"); since 1.14.0 the block `pcall_poison` also pins the notify token a poison pop consumes. RUNNER CONTRACT: the cases in `cases` need no Redis; every behavioural block needs a live Redis (the CI service container is `redis:7`). When the environment variable `BQ_REQUIRE_REDIS` is set, a runner that cannot reach Redis MUST FAIL (not skip); when it is unset the runner skips the behavioural blocks and logs that it did. Each SDK's Redis transport CI sets `BQ_REQUIRE_REDIS` together with a `redis:7` service container. CASE DSL: a behavioural case has `layout` (`zset` or `legacy`), `queue`, `retry_after` (seconds; JSON null = disabled), optional `migration_batch_size`, an initial `state`, and ordered `steps`. Each step is `{op, now, ..., as?, expect?}`, `now` being the clock the SDK must use (fractional epoch seconds; the runner pins the clock or passes it in). Ops: `push_delayed` (`delay`, `body`: the SDK's delayed push), `migrate` (the \u00a71.6 migrate, as run before a reserve), `reserve` (stores the reservation under `as`), `release` (`reservation`, `delay`), `ack` (`reservation`), `sweep` (the legacy \u00a71.7 sweep alone), `dead_letter` (`reservation`, optional `reason` `failed` (default) or `poison`; the SDK's DLQ write, in the legacy layout behind the same gate as release, in the zset layout the DLQ write followed by the `ZREM` of the reserved member, which a failed write must not perform (broker-bindings.md \u00a71.1, ADR-0036 decision 7; block `dlq_key` since 1.12.0); `release` in the legacy layout is used with `delay: 0`). Since 1.13.0 the op `terminal` (the SDK's consumer settles a reservation with dead-lettering OFF and a handler that fails or no handler for the URN, with the expectation `logged: {reason}`: exactly one warning record; see block `dlq_disabled`). Since 1.14.0 the op `retry` (the SDK's consumer settles a reservation below the cap with a handler that fails or no handler for the URN under `fail`: the counted, delayed retry of broker-bindings.md \u00a71.7; see block `legacy_retry_delay`). A `reservation` is an `as` name or an explicit `{token, raw}`. A reserve step may expect `outcome` (`delivered`, `empty` or `poison`), `handler_body` (the raw member exactly as the handler receives it) and `reported_attempts`. `state` and `expect` describe keys: zset layout `ready` (list of members, oldest first), `delayed` / `reserved` (lists of `{member, score}`, or `{member_json, score}` / `{body_json, score}` compared as parsed JSON because the reserve Lua re-encodes with cjson and the release body is SDK-encoded), `notify` (token count); `ready_generate` / `delayed_generate` `{count, member: \"item-%03d\", score}` expand to that many members; legacy layout `ready`, `processing` (list), `deadlines` (entries `{token, raw, score}` meaning member `<token>:<raw>`, or `{member, score}` for a verbatim member). A `token` of `\"<any>\"` matches any 32 lowercase hex characters (a new reservation's member is token + \":\" + raw; `tokens_distinct: true` also requires pairwise distinct tokens). A score of the string `\"+inf\"` is positive infinity. Since 1.14.0, where the SDK-encoded body is not pinned byte for byte (block `legacy_retry_delay`), `processing_json` and `ready_json` (lists of bodies compared as parsed JSON, in list order) and a `deadlines` entry `{token, raw_json, score}` (member `<token>:<raw>` whose raw is compared as parsed JSON) are available. `expect` may also hold the counts `ready_count` (LLEN of the ready list of the case's layout: `<queue>` in the legacy layout, `<key_prefix><queue>` in the zset layout) and `dlq_count` (LLEN of the DLQ list: the bare `<queue>.dlq` in the legacy layout, `<key_prefix><queue>.dlq` in the zset layout), used where the SDK-built body is not pinned (`legacy_release_gate`, `legacy_dlq_gate`, `dlq_key`, `legacy_dlq_key`). Since 1.12.0 `dlq_notify_count` (LLEN of `<key_prefix><queue>.dlq:notify`; in the legacy layout `<queue>.dlq:notify`) and `other_layout_dlq_count` (LLEN of the DLQ list the other layout would use; see blocks `dlq_key` and `legacy_dlq_key`) are optional counts used only there. A key absent from `expect` is not asserted, and the DLQ key's content is deliberately not pinned. The notify handling after a poison pop is pinned since 1.14.0: every `pcall_poison` case expects `notify` (LLEN of `<key_prefix><queue>:notify`, zset layout) to be the seeded token count minus the one token the popped message consumed (ADR-0033 A1, broker-bindings.md \u00a71.1). Members are compared byte for byte unless suffixed `_json`. Delayed-score formula: the same function as the `redis_delay` section (that section pins it over more inputs). Notes: the release body `attempts` is the raw body's `attempts` + 1 (equal to the count in the `:reserved` member), unknown keys and types and the `{}` / `[]` distinction are preserved (ADR-0031), the cjson-re-encoded `:reserved` member is exempt from byte-identity; the chunk size 100 of the migrate is observable only as completeness (the 250-item case), the SDK-visible `migration_batch_size` knob is tested with a small value.",
     "cases": [
       {
         "name": "simple-queue",
@@ -3623,7 +3623,7 @@
       ]
     },
     "pcall_poison": {
-      "description": "A1 (\u00a71.1): a body the reserve Lua cannot decode (or whose `attempts` is not a number) MUST be written raw to `:reserved` and returned as `{job, job}`, i.e. delivered to the SDK as poison; the SDK then handles it as a poison message (DLQ record shape: ADR-0035, section `poison_dlq`). The `encode-fails-*` cases cover the SECOND `pcall`, around `cjson.encode` (ADR-0033 A1: nothing may fail after the `LPOP`): their body decodes (`attempts` is a number) so the decode `pcall` succeeds and the attempts increment runs, and only the re-encode fails. The input is a non-finite number literal inside `data`: Redis' bundled `cjson.decode` accepts `1e400` / `-1e400` (overflow to +/-inf), `NaN` and `Infinity`, while `cjson.encode` refuses to serialise a non-finite number, and this is the one generic way to make a decodable, well-formed envelope fail to re-encode. Without the `pcall` around the encode the script would abort after the `LPOP` and the message would be lost (Redis Lua has no rollback).",
+      "description": "A1 (\u00a71.1): a body the reserve Lua cannot decode (or whose `attempts` is not a number) MUST be written raw to `:reserved` and returned as `{job, job}`, i.e. delivered to the SDK as poison; the SDK then handles it as a poison message (DLQ record shape: ADR-0035, section `poison_dlq`). The `encode-fails-*` cases cover the SECOND `pcall`, around `cjson.encode` (ADR-0033 A1: nothing may fail after the `LPOP`): their body decodes (`attempts` is a number) so the decode `pcall` succeeds and the attempts increment runs, and only the re-encode fails. The input is a non-finite number literal inside `data`: Redis' bundled `cjson.decode` accepts `1e400` / `-1e400` (overflow to +/-inf), `NaN` and `Infinity`, while `cjson.encode` refuses to serialise a non-finite number, and this is the one generic way to make a decodable, well-formed envelope fail to re-encode. Without the `pcall` around the encode the script would abort after the `LPOP` and the message would be lost (Redis Lua has no rollback). Since 1.14.0 every case also expects `notify: 0`: the popped message consumed its wake-up token whether or not the body decoded (the script `LPOP`s `:notify` on the poison branch exactly as on the decodable one), so no token is left behind for a head that no longer exists (broker-bindings.md \u00a71.1; the seeded `notify` is 1).",
       "cases": [
         {
           "name": "not-json",
@@ -3650,7 +3650,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3680,7 +3681,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3710,7 +3712,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3740,7 +3743,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3770,7 +3774,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3800,7 +3805,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3830,7 +3836,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3860,7 +3867,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3890,7 +3898,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3920,7 +3929,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3950,7 +3960,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -3980,7 +3991,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -4010,7 +4022,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -4040,7 +4053,8 @@
                     "score": 1090
                   }
                 ],
-                "ready": []
+                "ready": [],
+                "notify": 0
               }
             }
           ]
@@ -5613,6 +5627,858 @@
                 "logged": {
                   "reason": "dead_letter_disabled"
                 }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "legacy_retry_delay": {
+      "description": "Redis legacy layout: a handler failure, or an unknown URN under `fail`, BELOW the max-tries cap is COUNTED and DELAYED (broker-bindings.md section 1.7, \"A failed handler: counted and re-armed\"; section 1.3 \"Max attempts and DLQ off\", \"Below the cap\"; ADR-0044 decision 6). Scope: `redis`. New in 1.14.0; the legacy layout only (the zset layout counts and delays through its `:delayed` set, covered by `release`). Each case starts from a seeded `:processing` item with its deadline member and runs ONE `retry` step: `{op: \"retry\", reservation: {token, raw}, trigger, max_attempts, on_unknown_urn?, release_delay?, backoff?, now, expect}`. The runner drives the SDK's REAL consumer path (the code a worker runs after the reserve, as for `terminal`) with the clock pinned to `now`, the SDK's max-tries / max-attempts setting at `max_attempts` (3) and the case's `retry_after` as the lease. `trigger` `handler_fails`: a handler is registered for the body's URN and always throws. `trigger` `unknown_urn`: NO handler is registered for the URN and the strategy is `on_unknown_urn` (`fail`). `backoff` (seconds; absent or 0 = none) is the SDK's retry backoff for this attempt, configured as a fixed base delay (multiplier 1, no jitter, no cap), so the delay of the first failure is exactly `backoff`. `release_delay` (seconds; absent or 0 = unset) is the SDK's explicit failure/release delay on the handler-failure path (an option such as the Java `failureDelaySeconds` or the .NET `ReleaseDelay`). Dead-lettering is left at the SDK's default: below the cap it must not matter, and every row asserts `dlq_count: 0`. The seeded body carries `attempts: 0`, so the counted attempts are 1, below the cap of 3. THE DELAY is the first of `release_delay`, `backoff`, `retry_after` that is greater than 0 (a 0, null or unset step is skipped; a zero never wins over a later positive step). With a delay the reservation is RE-ARMED behind the section 1.7 gate: the `:processing` item is replaced by the SDK-encoded body with `attempts + 1` (every other key unchanged, ADR-0031), the deadline member is replaced by `<token'>:<raw'>` (the token is the SDK's choice: `\"<any>\"`) with the score `floor(now) + delay`, and nothing goes to the ready list (`ready_count: 0`). Without any delay (`retry_after` null or 0, `backoff` and `release_delay` 0 or unset) the item is released AT ONCE in the same gate, counted: `:processing` and `:processing:deadlines` end empty and the ready list holds exactly the body with `attempts + 1` (`ready_json`). The expectations compare the SDK-encoded body as parsed JSON (`processing_json`, `ready_json`, the `raw_json` of a `deadlines` entry): only `attempts` changes, byte-for-byte equality is not required. APPLICABILITY: like every `legacy_*` block it applies only to an SDK that implements the legacy `:processing` layout (ADR-0033); a zset-only transport (Laravel `babelqueue-redis`) omits the whole block, citing ADR-0033, and that is not a skip of a case. A package whose Redis transport has no consumer (`php-sdk` `RedisTransport`) reports every case as `skip` citing ADR-0010/ADR-0033. Rows with a positive `release_delay` apply only to an SDK that has an explicit failure/release delay option on the handler-failure path; an SDK without one (for example Go) reports those rows as `skip` citing ADR-0044, and runs the rows whose `release_delay` is 0 as they are (an unset option). Rows with `on_unknown_urn` apply only to an SDK that has the strategy option (as in `dlq_disabled`). An explicit `release` with delay 0 is a different path and is not covered here (`legacy_release_gate`). Live Redis and `BQ_REQUIRE_REDIS` as for every behavioural block. The case ids are unique across the redis_layout blocks.",
+      "cases": [
+        {
+          "name": "retry-below-cap-rearms-with-the-lease",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1090
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1090
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-lease-deadline-uses-the-floor-of-now",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1090
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "now": 1000.9,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1090
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-backoff-wins-over-the-lease",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1090
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "backoff": 7,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1007
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-release-delay-wins-over-backoff-and-lease",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1090
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "release_delay": 5,
+              "backoff": 7,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1005
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-zero-release-delay-falls-through-to-backoff",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1090
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "release_delay": 0,
+              "backoff": 7,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1007
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-zero-backoff-falls-through-to-the-lease",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 90,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1090
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "release_delay": 0,
+              "backoff": 0,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1090
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-backoff-wins-over-a-zero-lease",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 0,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "backoff": 6,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1006
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-backoff-wins-over-a-null-lease",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": null,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": "+inf"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "backoff": 6,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1006
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-release-delay-wins-over-a-zero-lease",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 0,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "release_delay": 4,
+              "now": 1000,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:created",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 1004
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-null-lease-without-delay-releases-at-once-counted",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": null,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": "+inf"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "now": 1000,
+              "expect": {
+                "processing": [],
+                "deadlines": [],
+                "ready_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-zero-lease-without-delay-releases-at-once-counted",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 0,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 1000
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:created\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "handler_fails",
+              "max_attempts": 3,
+              "now": 1000,
+              "expect": {
+                "processing": [],
+                "deadlines": [],
+                "ready_json": [
+                  {
+                    "job": "urn:bq:orders:created",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "dlq_count": 0
+              }
+            }
+          ]
+        },
+        {
+          "name": "retry-unknown-urn-fail-below-cap-is-rearmed",
+          "source": "broker-bindings.md section 1.7 (A failed handler: counted and re-armed); broker-bindings.md section 1.3 (Below the cap); ADR-0044",
+          "layout": "legacy",
+          "queue": "orders",
+          "retry_after": 20,
+          "state": {
+            "processing": [
+              "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+            ],
+            "deadlines": [
+              {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}",
+                "score": 520
+              }
+            ]
+          },
+          "steps": [
+            {
+              "op": "retry",
+              "reservation": {
+                "token": "0123456789abcdef0123456789abcdef",
+                "raw": "{\"job\":\"urn:bq:orders:unmapped\",\"trace_id\":\"7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b\",\"data\":{\"order_id\":1042},\"meta\":{\"id\":\"f1e2d3c4-b5a6-4789-90ab-cdef01234567\",\"queue\":\"orders\",\"lang\":\"php\",\"schema_version\":1,\"created_at\":1749132727000},\"attempts\":0}"
+              },
+              "trigger": "unknown_urn",
+              "max_attempts": 3,
+              "on_unknown_urn": "fail",
+              "now": 500,
+              "expect": {
+                "processing_json": [
+                  {
+                    "job": "urn:bq:orders:unmapped",
+                    "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                    "data": {
+                      "order_id": 1042
+                    },
+                    "meta": {
+                      "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                      "queue": "orders",
+                      "lang": "php",
+                      "schema_version": 1,
+                      "created_at": 1749132727000
+                    },
+                    "attempts": 1
+                  }
+                ],
+                "deadlines": [
+                  {
+                    "token": "<any>",
+                    "raw_json": {
+                      "job": "urn:bq:orders:unmapped",
+                      "trace_id": "7b3f9c2a-e41d-4f88-9b2a-1c0d5e6f7a8b",
+                      "data": {
+                        "order_id": 1042
+                      },
+                      "meta": {
+                        "id": "f1e2d3c4-b5a6-4789-90ab-cdef01234567",
+                        "queue": "orders",
+                        "lang": "php",
+                        "schema_version": 1,
+                        "created_at": 1749132727000
+                      },
+                      "attempts": 1
+                    },
+                    "score": 520
+                  }
+                ],
+                "ready_count": 0,
+                "dlq_count": 0
               }
             }
           ]

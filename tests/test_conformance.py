@@ -163,8 +163,9 @@ def in_scope_sections(bindings: List[str]) -> List[str]:
 class _Collector(unittest.TestResult):
     """Records, per run, which case ids failed and whether the whole method failed."""
 
-    def __init__(self) -> None:
+    def __init__(self, section: str = "") -> None:
         super().__init__()
+        self.section = section
         self.failed_cases: Dict[str, str] = {}
         self.method_failure: Optional[str] = None
 
@@ -189,17 +190,25 @@ class _Collector(unittest.TestResult):
 
     def addSkip(self, test: unittest.TestCase, reason: str) -> None:
         super().addSkip(test, reason)
+        # An ADR-backed skip of one case (``_CaseSkipped``) is legal and is reported per case below.
+        from test_behaviour_conformance import CASE_SKIPS
+
+        case_id = getattr(test, "params", {}).get("case")
+        if case_id is not None and (self.section, str(case_id)) in CASE_SKIPS:
+            return
         # A skipped runner proves nothing: a skip is never legal in a runner method.
         self.method_failure = self.method_failure or f"runner skipped: {reason}"
 
 
 def run_section(section: str) -> Dict[str, Dict[str, str]]:
     """Run the tests that evidence ``section`` and return ``case id -> result``."""
-    from test_behaviour_conformance import GAP_RESULTS, KNOWN_GAPS, iter_cases
+    from test_behaviour_conformance import CASE_SKIPS, GAP_RESULTS, KNOWN_GAPS, iter_cases
 
     for stale in [key for key in GAP_RESULTS if key[0] == section]:
         del GAP_RESULTS[stale]
-    collector = _Collector()
+    for stale in [key for key in CASE_SKIPS if key[0] == section]:
+        del CASE_SKIPS[stale]
+    collector = _Collector(section)
     tests = []
     for module_name, class_name, method in _RUNNERS[section]:
         module = importlib.import_module(module_name)
@@ -229,6 +238,10 @@ def run_section(section: str) -> Dict[str, Dict[str, str]]:
         elif case_id in collector.failed_cases or collector.method_failure:
             reason = collector.failed_cases.get(case_id) or collector.method_failure or "failed"
             results[case_id] = {"status": "fail", "reason": reason}
+        elif (section, case_id) in CASE_SKIPS:
+            # An ADR-backed skip of an individual case the runtime legitimately does not apply
+            # (results.schema.json: the reason cites the ADR).
+            results[case_id] = {"status": "skip", "reason": CASE_SKIPS[(section, case_id)]}
         else:
             results[case_id] = {"status": "pass"}
     return results
