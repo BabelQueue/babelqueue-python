@@ -9,7 +9,14 @@ The envelope wire format is versioned separately by `meta.schema_version`
 
 ## [Unreleased]
 
+## [1.28.1] - 2026-12-29
+
+PATCH. No source, public API or wire change; the envelope stays at `schema_version: 1`.
+
 ### Changed
+
+- Metadata only: the package description, keywords, the `Development Status` classifier (now `5 - Production/Stable`)
+  and the README introduction use the canonical BabelQueue wording.
 - Vendored conformance **1.14.0** (`tests/conformance/`, CI and release pin bumped). The Redis runner now implements the
   `retry` op and the `processing_json` / `ready_json` / `raw_json` expectations and runs the new `redis_layout.legacy_retry_delay`
   block (12 cases: a handler failure or an unknown URN under `fail` below the cap is counted and re-armed on the legacy

@@ -4,16 +4,38 @@ build-backend = "hatchling.build"
 
 [project]
 name = "babelqueue"
-version = "1.28.0"
-description = "Polyglot Queues, Simplified — the Python core: the canonical BabelQueue wire-envelope codec, contracts and dead-letter helpers."
+version = "1.28.1"
+description = "BabelQueue: cross-language queue jobs over one strict, versioned JSON envelope, no PHP serialize() — the Python core: envelope codec, contracts, dead-letter helpers, runtime, Celery and Django adapters."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Muhammet Şafak", email = "info@muhammetsafak.com" }]
-keywords = ["queue", "polyglot", "microservices", "json", "envelope", "messaging"]
+keywords = [
+    "babelqueue",
+    "queue",
+    "message-queue",
+    "polyglot",
+    "cross-language",
+    "interoperability",
+    "message-envelope",
+    "json",
+    "messaging",
+    "microservices",
+    "envelope",
+    "python",
+    "celery",
+    "django",
+    "redis",
+    "rabbitmq",
+    "amazon-sqs",
+    "azure-service-bus",
+    "apache-pulsar",
+    "apache-kafka",
+    "activemq-artemis",
+]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
