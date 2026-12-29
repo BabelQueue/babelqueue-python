@@ -22,8 +22,7 @@ PATCH. No source, public API or wire change; the envelope stays at `schema_versi
   block (12 cases: a handler failure or an unknown URN under `fail` below the cap is counted and re-armed on the legacy
   layout) and the `notify: 0` expectation the 14 `pcall_poison` cases gained. The runtime already met both, so no behaviour
   changes. The two rows with a positive `release_delay` are reported as `skip` citing ADR-0044: the runtime has no explicit
-  failure-delay option on the handler-failure path (`retry_backoff` is its only failure delay). The `Conformance suite in sync`
-  job stays red until the 1.14.0 release asset is published.
+  failure-delay option on the handler-failure path (`retry_backoff` is its only failure delay).
 
 ## [1.28.0] - 2026-12-05
 
