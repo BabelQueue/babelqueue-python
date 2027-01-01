@@ -48,7 +48,7 @@ from .transport import (
     Transport,
 )
 
-__version__ = "1.28.0"
+__version__ = "1.28.1"
 
 __all__ = [
     "BabelQueue",

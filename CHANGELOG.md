@@ -9,14 +9,20 @@ The envelope wire format is versioned separately by `meta.schema_version`
 
 ## [Unreleased]
 
+## [1.28.1] - 2026-12-29
+
+PATCH. No source, public API or wire change; the envelope stays at `schema_version: 1`.
+
 ### Changed
+
+- Metadata only: the package description, keywords, the `Development Status` classifier (now `5 - Production/Stable`)
+  and the README introduction use the canonical BabelQueue wording.
 - Vendored conformance **1.14.0** (`tests/conformance/`, CI and release pin bumped). The Redis runner now implements the
   `retry` op and the `processing_json` / `ready_json` / `raw_json` expectations and runs the new `redis_layout.legacy_retry_delay`
   block (12 cases: a handler failure or an unknown URN under `fail` below the cap is counted and re-armed on the legacy
   layout) and the `notify: 0` expectation the 14 `pcall_poison` cases gained. The runtime already met both, so no behaviour
   changes. The two rows with a positive `release_delay` are reported as `skip` citing ADR-0044: the runtime has no explicit
-  failure-delay option on the handler-failure path (`retry_backoff` is its only failure delay). The `Conformance suite in sync`
-  job stays red until the 1.14.0 release asset is published.
+  failure-delay option on the handler-failure path (`retry_backoff` is its only failure delay).
 
 ## [1.28.0] - 2026-12-05
 
